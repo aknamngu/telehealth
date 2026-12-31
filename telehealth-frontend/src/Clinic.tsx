@@ -84,6 +84,7 @@ function Clinic() {
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoOff, setIsVideoOff] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [roomReady, setRoomReady] = useState(false);
   const [isEmergencyCall, setIsEmergencyCall] = useState(isEmergencyParam);
   const [consultationConsent, setConsultationConsent] = useState(false);
   const [consentChecked, setConsentChecked] = useState(false);
@@ -452,7 +453,9 @@ function Clinic() {
     socket.on('call:end', handleCallEnd);
     socket.on('newMessage', handleNewMessage);
 
+    const disconnected = () => setRoomReady(false);
     const join = () => {
+      setRoomReady(false);
       socket.timeout(8000).emit('joinRoom', appointmentId, (error: Error | null, result?: { ok?: boolean }) => {
         if (disposed) return;
         if (error || !result?.ok) {
@@ -460,9 +463,11 @@ function Clinic() {
           setCallStatus('busy');
           return;
         }
+        setRoomReady(true);
         if (autoActionSent) return;
         autoActionSent = true;
         if (authUser?.role === 'DOCTOR' && autoAccept) {
+          setShowPrescriptionModal(false);
           if (!pcRef.current || ['closed', 'failed'].includes(pcRef.current.connectionState)) resetPeer();
           addLocalTracks();
           socket.emit('call:accept', { appointmentId });
@@ -475,11 +480,14 @@ function Clinic() {
       });
     };
     socket.on('connect', join);
+    socket.on('disconnect', disconnected);
     if (socket.connected) join();
 
     return () => {
       disposed = true;
       socket.off('connect', join);
+      socket.off('disconnect', disconnected);
+      setRoomReady(false);
       if (socket.connected) socket.emit('leaveRoom', appointmentId);
       socket.off('call:accept', handleCallAccept);
       socket.off('offer', handleOffer);
@@ -495,7 +503,7 @@ function Clinic() {
   // ─── Actions ──────────────────────────────────────────────────────────────
   const startCall = useCallback(() => {
     if (callStatus !== 'idle') return;
-    if (!socket.connected || !cameraReady) { setBusyMessage('Chưa kết nối máy chủ hoặc camera. Vui lòng thử lại.'); setCallStatus('busy'); return; }
+    if (!socket.connected || !cameraReady || !roomReady) { setBusyMessage('Chưa kết nối máy chủ hoặc camera. Vui lòng thử lại.'); setCallStatus('busy'); return; }
     if (!pcRef.current || pcRef.current.connectionState === 'closed' || pcRef.current.connectionState === 'failed') resetPeer();
     const targetDoctorId = selectedDoctorId || doctor?.id || Number(docId);
     setCallStatus('calling');
@@ -509,7 +517,7 @@ function Clinic() {
       fromRole: authUser?.role ?? 'PATIENT',
     });
     console.log('📞 call:invite emitted', { appointmentId, doctorId: targetDoctorId });
-  }, [callStatus, cameraReady, resetPeer, selectedDoctorId, doctor?.id, docId, appointmentId, authUser?.fullName, authUser?.role]);
+  }, [callStatus, cameraReady, roomReady, resetPeer, selectedDoctorId, doctor?.id, docId, appointmentId, authUser?.fullName, authUser?.role]);
 
   // Tải danh sách giờ rảnh của bác sĩ cho Modal Đặt Lịch
   useEffect(() => {
@@ -910,6 +918,8 @@ function Clinic() {
                 {callStatus === 'idle' && authUser?.role !== 'DOCTOR' && (
                   <button
                     onClick={startCall}
+                    disabled={!cameraReady || !roomReady}
+                    data-testid="start-call"
                     className="flex items-center gap-2 rounded-full bg-sky-600 px-4 py-2 text-sm font-bold text-white shadow-lg transition hover:bg-sky-700 active:scale-95"
                   >
                     <Video className="h-4 w-4" />
@@ -936,6 +946,7 @@ function Clinic() {
               {isConnected ? (
                 <div className="relative h-[420px] w-full overflow-hidden bg-slate-900">
                   <video
+                    data-testid="remote-video"
                     ref={bindRemoteVideo}
                     onClick={event => void event.currentTarget.play().catch(() => {})}
                     autoPlay
@@ -949,7 +960,7 @@ function Clinic() {
 
                   {/* Local PiP */}
                   <div className="absolute bottom-4 right-4 z-10 h-32 w-48 overflow-hidden rounded-2xl border-2 border-white/30 bg-black shadow-xl">
-                    <video ref={bindLocalVideo} autoPlay muted playsInline className="h-full w-full object-cover" />
+                    <video data-testid="local-video" data-room-ready={roomReady} ref={bindLocalVideo} autoPlay muted playsInline className="h-full w-full object-cover" />
                     <div className="absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white">BẠN</div>
                   </div>
 
@@ -1083,7 +1094,7 @@ function Clinic() {
 
                   {/* Local camera preview nhỏ góc phải */}
                   <div className="absolute bottom-5 right-5 h-32 w-48 overflow-hidden rounded-2xl border border-white/20 bg-black/50 shadow-lg">
-                    <video ref={bindLocalVideo} autoPlay muted playsInline className="h-full w-full object-cover" />
+                    <video data-testid="local-video" data-room-ready={roomReady} ref={bindLocalVideo} autoPlay muted playsInline className="h-full w-full object-cover" />
                     <div className="absolute left-2 top-2 rounded bg-black/50 px-2 py-0.5 text-[10px] font-bold text-white">BẠN</div>
                   </div>
                 </div>

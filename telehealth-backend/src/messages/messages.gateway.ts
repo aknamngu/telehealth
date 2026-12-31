@@ -71,7 +71,7 @@ export class MessagesGateway {
     return client.data.claims;
   }
 
-  private async authorizeAppointment(client: Socket, rawId: unknown) {
+  private async authorizeAppointment(client: Socket, rawId: unknown, requireConsent = true) {
     const user = this.currentUser(client);
     if (!/^[1-9]\d*$/.test(String(rawId)) || !Number.isSafeInteger(Number(rawId))) {
       throw new WsException('Invalid appointment');
@@ -86,11 +86,11 @@ export class MessagesGateway {
     )) {
       throw new WsException('Forbidden');
     }
-    const consent = await this.prisma.consultationConsent.findUnique({
+    const consent = requireConsent ? await this.prisma.consultationConsent.findUnique({
       where: { appointmentId_userId: { appointmentId: appointment.id, userId: user.sub } },
       select: { policyVersion: true },
-    });
-    if (consent?.policyVersion !== CURRENT_POLICY_VERSION) throw new WsException('Consultation consent required');
+    }) : null;
+    if (requireConsent && consent?.policyVersion !== CURRENT_POLICY_VERSION) throw new WsException('Consultation consent required');
     return { user, appointment, room: `room_${appointment.id}`, id: String(appointment.id) };
   }
 
@@ -177,7 +177,8 @@ export class MessagesGateway {
 
   @SubscribeMessage('call:decline')
   async handleCallDecline(@MessageBody() payload: { appointmentId: string }, @ConnectedSocket() client: Socket) {
-    const { room } = await this.authorizeAppointment(client, payload?.appointmentId);
+    const { room, user } = await this.authorizeAppointment(client, payload?.appointmentId, false);
+    if (user.role !== 'DOCTOR') throw new WsException('Forbidden');
     client.to(room).emit('call:decline');
   }
 

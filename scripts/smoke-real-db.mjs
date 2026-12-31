@@ -50,7 +50,7 @@ try {
   const dt = (await api('/auth/login', { email: doctor.email, password })).access_token;
   assert(pt && dt);
   const date = new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10);
-  const booking = await api('/appointments', { doctorId: doctor.id, appointmentDate: date, startTime: '09:00', endTime: '09:30', symptoms: 'Synthetic CI booking', paymentMethod: 'WALLET' }, pt);
+  const booking = await api('/appointments', { doctorId: doctor.id, appointmentDate: date, startTime: '09:00', endTime: '10:00', symptoms: 'Synthetic CI booking', paymentMethod: 'WALLET' }, pt);
   const id = String(booking.data.appointment.id);
   assert.equal(booking.data.invoice.status, 'PAID');
   assert.equal((await prisma.wallet.findUnique({ where: { userId: patient.id } })).balance, 100000);
@@ -72,9 +72,15 @@ try {
   const offer = once(b, 'offer');
   a.emit('offer', { appointmentId: id, offer: { type: 'offer', sdp: 'synthetic signaling test' } });
   assert.equal((await Promise.race([offer, delay(5000).then(() => { throw Error('Offer timeout'); })]))[0].type, 'offer');
+  for (const socket of sockets) socket.disconnect();
   await api('/dashboard', undefined, pt);
   await api('/dashboard', undefined, dt);
   console.log('MySQL + migration + login + booking + wallet + consent + two authenticated socket clients + dashboards PASS');
+  if (process.env.TELEHEALTH_BROWSER_TEST === '1') {
+    const { verifyBrowserCall } = await import('./smoke-browser-call.mjs');
+    const publicUser = ({ id, email, fullName, role, createdAt }) => ({ id, email, fullName, role, createdAt });
+    await verifyBrowserCall({ url, patient: publicUser(patient), doctor: publicUser(doctor), pt, dt, appointmentId: id });
+  }
 } finally {
   for (const socket of sockets) socket.disconnect();
   if (web) await new Promise(resolve => web.httpServer.close(resolve));

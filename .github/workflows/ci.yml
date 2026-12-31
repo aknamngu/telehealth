@@ -84,6 +84,7 @@ jobs:
     env:
       DATABASE_URL: mysql://telehealth_ci:ci_only_user_password@127.0.0.1:3306/telehealth_ci
       TELEHEALTH_CI: "1"
+      TELEHEALTH_BROWSER_TEST: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -107,7 +108,12 @@ jobs:
         run: |
           npx prisma migrate deploy
           npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
-      - name: Verify API, proxy, Socket.IO and real database
+      - name: Install Chromium for real WebRTC browser test
+        working-directory: telehealth-frontend
+        run: |
+          npm install --no-save --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Verify API, proxy, Socket.IO, database and two-browser WebRTC
         run: |
           node --test scripts/webrtc.test.mjs
           node scripts/smoke-proxy.mjs
