@@ -104,6 +104,10 @@ model Appointment {
   review          Review?
   invoice         Invoice?
   consents        ConsultationConsent[]
+
+  @@index([patientId, appointmentDate])
+  @@index([doctorId, appointmentDate])
+  @@index([status, appointmentDate])
 }
 
 // Dấu vết đồng ý chính sách cho từng người dùng, từng buổi tư vấn (FR30)
@@ -175,6 +179,8 @@ model MessageLog {
 
   appointment   Appointment @relation(fields: [appointmentId], references: [id])
   sender        User        @relation(fields: [senderId], references: [id])
+
+  @@index([appointmentId, createdAt])
 }
 
 // 7. Chỉ số sinh tồn kèm nguồn đo: nhập tay, Bluetooth chuẩn hoặc mô phỏng có nhãn

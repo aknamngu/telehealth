@@ -131,7 +131,7 @@ function DoctorCallListener() {
       setIncomingCall(null);
       const docParam = doctorId ?? authUser?.id ?? 1;
       navigate(
-        `/clinic?doc=${docParam}&appointmentId=${appointmentId}&autoAccept=true&isEmergency=true`,
+        `/clinic?doc=${docParam}&appointmentId=${appointmentId}&autoAccept=true&isEmergency=true&callAttempt=${Date.now()}`,
       );
     };
 
@@ -222,7 +222,7 @@ function DoctorCallListener() {
     setIncomingCall(null);
     const docParam = doctorId ?? authUser?.id ?? 1;
     navigate(
-      `/clinic?doc=${docParam}&appointmentId=${appointmentId}&autoAccept=true`,
+      `/clinic?doc=${docParam}&appointmentId=${appointmentId}&autoAccept=true&callAttempt=${Date.now()}`,
     );
   };
 

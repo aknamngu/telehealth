@@ -34,6 +34,13 @@ export class AppointmentsController {
     return this.appointmentsService.findAll(user);
   }
 
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('DOCTOR', 'PATIENT')
+  @Get('reminders')
+  findUpcomingReminders(@CurrentUser() user: { sub: number; role: string }) {
+    return this.appointmentsService.findUpcomingReminders(user);
+  }
+
   // 3. Cổng duyệt/hủy lịch hẹn: PATCH http://localhost:3000/appointments/:id/status
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'DOCTOR', 'PATIENT')

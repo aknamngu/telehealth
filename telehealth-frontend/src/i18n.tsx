@@ -49,7 +49,7 @@ type MessageKey = keyof typeof messages.vi;
 type LanguageContextValue = { language: Language; setLanguage: (language: Language) => void; t: (key: MessageKey) => string };
 
 const LanguageContext = createContext<LanguageContextValue | null>(null);
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+import { API_URL } from "./config";
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [language, setLanguageState] = useState<Language>(() => localStorage.getItem('telehealth_language') === 'en' ? 'en' : 'vi');

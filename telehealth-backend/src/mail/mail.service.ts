@@ -39,6 +39,9 @@ export class MailService {
         ? nodemailer.createTransport({
             host,
             port,
+            connectionTimeout: 8_000,
+            greetingTimeout: 8_000,
+            socketTimeout: 15_000,
             secure:
               this.config.get<string>('SMTP_SECURE') === 'true' || port === 465,
             auth: { user, pass },

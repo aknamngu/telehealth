@@ -1,6 +1,6 @@
 # DoAnTeleHealth
 
-![CI](https://github.com/aknamngu/telehealth/actions/workflows/ci.yml/badge.svg?branch=main)
+![CI](https://github.com/aknamngu/telehealth/actions/workflows/ci.yml/badge.svg?branch=fix/telehealth-reliable-demo)
 ![Docker Compose](https://img.shields.io/badge/docker--compose-ready-0ea5e9)
 ![Stack](https://img.shields.io/badge/stack-NestJS%20%7C%20React%20%7C%20Prisma-111827)
 
@@ -51,6 +51,22 @@ docker compose --profile prod up --build
 - Backend prod: `http://localhost:3000`
 - DB: `localhost:3306`
 
+## One public URL for a two-device demo
+
+Run the dev stack and expose **only the frontend** port:
+
+```bash
+docker compose --profile dev up --build
+cloudflared tunnel --url http://localhost:5173
+# OR (with your own ngrok account and configuration):
+ngrok http 5173
+```
+
+Both devices open the **same HTTPS URL**. The frontend proxies `/api` and
+`/socket.io` to NestJS automatically. Do not set either browser URL to localhost:3000.
+For different Wi-Fi/mobile networks, configure a working TURN relay.
+See [recovery and two-device test guide](docs/RELIABLE_DEMO.md).
+
 ## Environment
 
 Copy these files before running:
@@ -58,7 +74,7 @@ Copy these files before running:
 - Copy root `env.example` to `.env` for Docker Compose.
 - For direct local backend runs, create `telehealth-backend/.env` with a local MySQL `DATABASE_URL`.
 - Node.js 24 is used by CI and Docker. For production configure three independent random secrets (`JWT_SECRET`, `TWO_FACTOR_ENCRYPTION_KEY`, `PRESCRIPTION_SIGNING_KEY`), a strong database password and the matching database URL, SMTP and permitted `FRONTEND_URL`. Keep these values outside Git. Existing demo secrets must not be reused.
-- See [quality review and known limitations](docs/QUALITY_REVIEW.md) before running migrations or deploying.
+- See [recovery and two-device guide](docs/RELIABLE_DEMO.md) and [prior quality review](docs/QUALITY_REVIEW.md). Never reset an existing DB to fix migration drift.
 
 ## Build checks
 

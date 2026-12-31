@@ -107,10 +107,11 @@ export class MessagesGateway {
     if (rawId.startsWith('doctor_')) {
       if (user.role !== 'DOCTOR' || rawId !== `doctor_${user.sub}`) throw new WsException('Forbidden');
       await client.join(rawId);
-      return;
+      return { ok: true };
     }
     const { room } = await this.authorizeAppointment(client, rawId);
     await client.join(room);
+    return { ok: true };
   }
 
   @SubscribeMessage('leaveRoom')

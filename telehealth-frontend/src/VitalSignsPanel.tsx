@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Bluetooth, Heart, Save, TestTube2, Zap } from 'lucide-react';
 import { getAuthToken } from './auth';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+import { API_URL } from "./config";
 type Source = 'MANUAL' | 'BLUETOOTH' | 'SIMULATED';
 
 interface Props {

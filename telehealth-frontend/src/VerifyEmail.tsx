@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, MailCheck, RefreshCw } from 'lucide-react';
 import { useLanguage } from './i18n';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+import { API_URL } from "./config";
 
 type LocationState = { email?: string; devOtp?: string } | null;
 

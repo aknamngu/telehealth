@@ -362,6 +362,27 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  // Lightweight polling endpoint: only near-term appointments and display fields.
+  async findUpcomingReminders(user: { sub: number; role: string }) {
+    const start = new Date();
+    // Dates are stored at UTC midnight for the Vietnam civil date.
+    const dateInVietnam = new Date(start.getTime() + 7 * 3600_000).toISOString().slice(0, 10);
+    const from = new Date(dateInVietnam);
+    const until = new Date(from.getTime() + 2 * 86400_000);
+    const appointments = await this.prisma.appointment.findMany({
+      where: {
+        ...(user.role === 'DOCTOR' ? { doctorId: user.sub } : { patientId: user.sub }),
+        status: { in: ['PENDING', 'CONFIRMED', 'ACCEPTED'] },
+        appointmentDate: { gte: from, lt: until },
+      },
+      select: {
+        id: true, appointmentDate: true, startTime: true, endTime: true, status: true,
+        patient: { select: { fullName: true } }, doctor: { select: { fullName: true } },
+      },
+    });
+    return { data: appointments };
+  }
+
   async findAll(user: { sub: number; role: string }) {
     // Bốc toàn bộ danh sách lịch hẹn lên, nối bảng lấy kèm tên bệnh nhân và bác sĩ cho trực quan
     const where =

@@ -1,4 +1,5 @@
 import { socket } from './socket';
+import { attachMedia, PendingIce, rtcConfiguration, setActivePeer } from './webrtc';
 import { useEffect, useRef, useState, useCallback, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getAuthToken, getAuthUser } from './auth';
@@ -56,7 +57,7 @@ interface ApiWrapper<T> {
 
 type CallStatus = 'idle' | 'calling' | 'connected' | 'declined' | 'ended' | 'busy';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+import { API_URL } from "./config";
 
 // TIME_SLOTS removed
 
@@ -70,6 +71,7 @@ function Clinic() {
   const docId = queryDocId ?? '1';
   const appointmentId = queryAppointmentId ?? queryDocId ?? '1';
   const autoAccept = searchParams.get('autoAccept') === 'true';
+  const callAttempt = searchParams.get('callAttempt');
   const isEmergencyParam = searchParams.get('isEmergency') === 'true';
 
   const [doctorsList, setDoctorsList] = useState<Doctor[]>([]);
@@ -125,8 +127,16 @@ function Clinic() {
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
-  const appointmentIdRef = useRef(appointmentId);
-  appointmentIdRef.current = appointmentId;
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const pendingIceRef = useRef(new PendingIce());
+  const bindLocalVideo = useCallback((node: HTMLVideoElement | null) => {
+    localVideoRef.current = node;
+    attachMedia(node, localStreamRef.current);
+  }, []);
+  const bindRemoteVideo = useCallback((node: HTMLVideoElement | null) => {
+    remoteVideoRef.current = node;
+    attachMedia(node, remoteStreamRef.current);
+  }, []);
 
   useEffect(() => {
     const token = getAuthToken();
@@ -162,21 +172,29 @@ function Clinic() {
   // ─── 1. Khởi động Camera ───────────────────────────────────────────────────
   useEffect(() => {
     if (!consultationConsent) return;
+    let disposed = false;
     async function startCamera() {
       try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('HTTPS hoặc localhost là bắt buộc để dùng camera.');
         const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        if (disposed) { stream.getTracks().forEach(track => track.stop()); return; }
         localStreamRef.current = stream;
-        if (localVideoRef.current) localVideoRef.current.srcObject = stream;
+        attachMedia(localVideoRef.current, stream);
         setCameraReady(true);
         console.log('📷 Camera ready');
       } catch (err) {
-        console.error('Lỗi webcam:', err);
-        alert('Hãy cấp quyền truy cập Camera để bắt đầu khám!');
+        if (!disposed) {
+          console.error('Lỗi webcam:', err);
+          setBusyMessage('Không mở được camera/micro. Kiểm tra HTTPS và quyền truy cập.');
+          setCallStatus('busy');
+        }
       }
     }
     startCamera();
     return () => {
+      disposed = true;
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
     };
   }, [consultationConsent]);
 
@@ -243,42 +261,54 @@ function Clinic() {
       .catch(err => console.error("Error loading messages:", err));
   }, [appointmentId]);
 
-  // ─── 5. Tạo RTCPeerConnection ──────────────────────────────────────────────
-  useEffect(() => {
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-      ],
-    });
+  const resetPeer = useCallback(() => {
+    pcRef.current?.close();
+    pendingIceRef.current.clear();
+    remoteStreamRef.current = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    const pc = new RTCPeerConnection(rtcConfiguration());
     pcRef.current = pc;
-
-    pc.onicecandidate = (e) => {
-      if (e.candidate) {
-        console.log('📡 Sending ICE candidate');
-        socket.emit('candidate', { candidate: e.candidate, appointmentId: appointmentIdRef.current });
+    setActivePeer(pc);
+    pc.onicecandidate = event => {
+      if (event.candidate && pcRef.current === pc && socket.connected) {
+        socket.emit('candidate', { candidate: event.candidate.toJSON(), appointmentId });
       }
     };
-
-    pc.ontrack = (e) => {
-      console.log('🎥 Remote track received!');
-      if (remoteVideoRef.current && e.streams[0]) {
-        remoteVideoRef.current.srcObject = e.streams[0];
+    pc.ontrack = event => {
+      if (pcRef.current !== pc) return;
+      if (event.streams[0]) remoteStreamRef.current = event.streams[0];
+      else {
+        remoteStreamRef.current ??= new MediaStream();
+        if (!remoteStreamRef.current.getTracks().some(track => track.id === event.track.id)) {
+          remoteStreamRef.current.addTrack(event.track);
+        }
       }
-      setCallStatus('connected');
+      attachMedia(remoteVideoRef.current, remoteStreamRef.current);
     };
-
     pc.onconnectionstatechange = () => {
-      console.log('🔗 Connection state:', pc.connectionState);
+      if (pcRef.current !== pc) return;
       if (pc.connectionState === 'connected') setCallStatus('connected');
-      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') setCallStatus('ended');
+      if (pc.connectionState === 'failed') {
+        setBusyMessage('Không kết nối được luồng video. Kiểm tra mạng hoặc cấu hình TURN, rồi thử lại.');
+        setCallStatus('busy');
+      }
+      // A transient disconnected state is not a completed consultation.
     };
-
-    return () => {
-      pc.close();
-      pcRef.current = null;
-    };
+    return pc;
   }, [appointmentId]);
+
+  useEffect(() => {
+    if (!consultationConsent) return;
+    resetPeer();
+    return () => {
+      const pc = pcRef.current;
+      pcRef.current = null;
+      pc?.close();
+      pendingIceRef.current.clear();
+      setActivePeer(null);
+      remoteStreamRef.current = null;
+    };
+  }, [consultationConsent, resetPeer]);
 
   // ─── 5.1 Xử lý dọn dẹp khi thoát trang (tránh kẹt trạng thái bận) ─────────
   const callStatusRef = useRef(callStatus);
@@ -302,22 +332,16 @@ function Clinic() {
 
   // ─── 6. Setup Socket Listeners (Xử lý Gọi thường, Báo bận, Cấp cứu) ──────
   useEffect(() => {
-    if (!cameraReady || !appointmentId) return;
+    if (!cameraReady || !consultationConsent || !appointmentId) return;
 
-    const join = () => socket.emit('joinRoom', appointmentId);
-    socket.on('connect', join);
-    if (socket.connected) join();
-    console.log(`🚪 Joined room: room_${appointmentId}`);
-
-    if (authUser?.role === 'DOCTOR') {
-      socket.emit('joinRoom', `doctor_${authUser.id}`);
-    }
+    let autoActionSent = false;
+    let disposed = false;
 
     const addLocalTracks = () => {
       const pc = pcRef.current;
       if (!pc || !localStreamRef.current) return;
-      if (pc.getSenders().length > 0) return;
       localStreamRef.current.getTracks().forEach((track) => {
+        if (pc.getSenders().some(sender => sender.track?.kind === track.kind)) return;
         pc.addTrack(track, localStreamRef.current!);
         console.log('🎙️ Added local track:', track.kind);
       });
@@ -344,7 +368,8 @@ function Clinic() {
       try {
         addLocalTracks();
         const pc = pcRef.current!;
-        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+        await pc.setRemoteDescription(offer);
+        await pendingIceRef.current.flush(pc);
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         socket.emit('answer', { answer, appointmentId });
@@ -357,7 +382,10 @@ function Clinic() {
       if (authUser?.role !== 'PATIENT') return;
       console.log('📥 Patient received answer');
       try {
-        await pcRef.current!.setRemoteDescription(new RTCSessionDescription(answer));
+        const pc = pcRef.current;
+        if (!pc) return;
+        await pc.setRemoteDescription(answer);
+        await pendingIceRef.current.flush(pc);
       } catch (err) {
         console.error('Lỗi set answer:', err);
       }
@@ -366,7 +394,7 @@ function Clinic() {
     const handleCandidate = async (candidate: RTCIceCandidateInit) => {
       try {
         if (pcRef.current && candidate) {
-          await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+          await pendingIceRef.current.add(pcRef.current, candidate);
         }
       } catch (err) {
         console.error('Lỗi add candidate:', err);
@@ -386,7 +414,8 @@ function Clinic() {
       setCallStatus('ended');
       pcRef.current?.close();
       if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-      delete (window as any)._tempRemoteStream;
+      remoteStreamRef.current = null;
+      pendingIceRef.current.clear();
       if (data?.message) {
         alert(data.message);
       }
@@ -423,26 +452,33 @@ function Clinic() {
     socket.on('call:end', handleCallEnd);
     socket.on('newMessage', handleNewMessage);
 
-    if (authUser?.role === 'DOCTOR' && autoAccept) {
-      console.log('🩺 Doctor autoAccept: emitting call:accept');
-      addLocalTracks();
-      socket.emit('call:accept', { appointmentId, doctorId: authUser.id, fromName: authUser.fullName });
-      setCallStatus('calling');
-    }
-
-    if (authUser?.role === 'PATIENT' && isEmergencyParam) {
-      console.log('🚨 Patient auto SOS: emitting call:emergency');
-      setCallStatus('calling');
-      setIsEmergencyCall(true);
-      socket.emit('call:emergency', {
-        appointmentId,
-        doctorId: Number(docId),
-        fromName: authUser?.fullName ?? 'Bệnh nhân khẩn cấp',
-        emergencyType: 'Cấp cứu nguy kịch',
+    const join = () => {
+      socket.timeout(8000).emit('joinRoom', appointmentId, (error: Error | null, result?: { ok?: boolean }) => {
+        if (disposed) return;
+        if (error || !result?.ok) {
+          setBusyMessage('Không thể tham gia phòng khám. Kiểm tra kết nối và xác nhận chính sách.');
+          setCallStatus('busy');
+          return;
+        }
+        if (autoActionSent) return;
+        autoActionSent = true;
+        if (authUser?.role === 'DOCTOR' && autoAccept) {
+          if (!pcRef.current || ['closed', 'failed'].includes(pcRef.current.connectionState)) resetPeer();
+          addLocalTracks();
+          socket.emit('call:accept', { appointmentId });
+          setCallStatus('calling');
+        } else if (authUser?.role === 'PATIENT' && isEmergencyParam) {
+          setCallStatus('calling');
+          setIsEmergencyCall(true);
+          socket.emit('call:emergency', { appointmentId, emergencyType: 'Cấp cứu nguy kịch' });
+        }
       });
-    }
+    };
+    socket.on('connect', join);
+    if (socket.connected) join();
 
     return () => {
+      disposed = true;
       socket.off('connect', join);
       if (socket.connected) socket.emit('leaveRoom', appointmentId);
       socket.off('call:accept', handleCallAccept);
@@ -454,11 +490,13 @@ function Clinic() {
       socket.off('call:end', handleCallEnd);
       socket.off('newMessage', handleNewMessage);
     };
-  }, [cameraReady, appointmentId, authUser?.id, authUser?.fullName, authUser?.role, autoAccept, isEmergencyParam, docId]);
+  }, [cameraReady, consultationConsent, appointmentId, authUser?.id, authUser?.fullName, authUser?.role, autoAccept, callAttempt, isEmergencyParam, resetPeer]);
 
   // ─── Actions ──────────────────────────────────────────────────────────────
   const startCall = useCallback(() => {
     if (callStatus !== 'idle') return;
+    if (!socket.connected || !cameraReady) { setBusyMessage('Chưa kết nối máy chủ hoặc camera. Vui lòng thử lại.'); setCallStatus('busy'); return; }
+    if (!pcRef.current || pcRef.current.connectionState === 'closed' || pcRef.current.connectionState === 'failed') resetPeer();
     const targetDoctorId = selectedDoctorId || doctor?.id || Number(docId);
     setCallStatus('calling');
     setBusyMessage('');
@@ -471,7 +509,7 @@ function Clinic() {
       fromRole: authUser?.role ?? 'PATIENT',
     });
     console.log('📞 call:invite emitted', { appointmentId, doctorId: targetDoctorId });
-  }, [callStatus, selectedDoctorId, doctor?.id, docId, appointmentId, authUser?.fullName, authUser?.role]);
+  }, [callStatus, cameraReady, resetPeer, selectedDoctorId, doctor?.id, docId, appointmentId, authUser?.fullName, authUser?.role]);
 
   // Tải danh sách giờ rảnh của bác sĩ cho Modal Đặt Lịch
   useEffect(() => {
@@ -618,7 +656,8 @@ function Clinic() {
     setCallStatus('ended');
     setIsEmergencyCall(false);
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
-    delete (window as any)._tempRemoteStream;
+    remoteStreamRef.current = null;
+    pendingIceRef.current.clear();
     
     if (authUser?.role === 'DOCTOR') {
       setShowPrescriptionModal(true);
@@ -660,7 +699,7 @@ function Clinic() {
 
   const startRecording = () => {
     // 1. Gộp stream local và remote
-    const remoteStream = (window as any)._tempRemoteStream || remoteVideoRef.current?.srcObject;
+    const remoteStream = remoteStreamRef.current;
     if (!localStreamRef.current && !remoteStream) return alert('Chưa có luồng video để ghi hình');
 
     const tracks: MediaStreamTrack[] = [];
@@ -897,7 +936,8 @@ function Clinic() {
               {isConnected ? (
                 <div className="relative h-[420px] w-full overflow-hidden bg-slate-900">
                   <video
-                    ref={remoteVideoRef}
+                    ref={bindRemoteVideo}
+                    onClick={event => void event.currentTarget.play().catch(() => {})}
                     autoPlay
                     playsInline
                     className="h-full w-full object-cover"
@@ -909,7 +949,7 @@ function Clinic() {
 
                   {/* Local PiP */}
                   <div className="absolute bottom-4 right-4 z-10 h-32 w-48 overflow-hidden rounded-2xl border-2 border-white/30 bg-black shadow-xl">
-                    <video ref={localVideoRef} autoPlay muted playsInline className="h-full w-full object-cover" />
+                    <video ref={bindLocalVideo} autoPlay muted playsInline className="h-full w-full object-cover" />
                     <div className="absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-white">BẠN</div>
                   </div>
 
@@ -1043,7 +1083,7 @@ function Clinic() {
 
                   {/* Local camera preview nhỏ góc phải */}
                   <div className="absolute bottom-5 right-5 h-32 w-48 overflow-hidden rounded-2xl border border-white/20 bg-black/50 shadow-lg">
-                    <video ref={localVideoRef} autoPlay muted playsInline className="h-full w-full object-cover" />
+                    <video ref={bindLocalVideo} autoPlay muted playsInline className="h-full w-full object-cover" />
                     <div className="absolute left-2 top-2 rounded bg-black/50 px-2 py-0.5 text-[10px] font-bold text-white">BẠN</div>
                   </div>
                 </div>

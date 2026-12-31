@@ -2,73 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { getAuthToken, getAuthUser } from "./auth";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3000";
+import { API_URL } from "./config";
+import { getActivePeer } from "./webrtc";
 const POLL_INTERVAL_MS = 30_000;
-
-declare global {
-  interface Window {
-    __telehealthPeerConnection?: RTCPeerConnection;
-    __telehealthPeerPatched?: boolean;
-  }
-}
-
-function installPeerConnectionCapture() {
-  if (
-    typeof window === "undefined" ||
-    typeof RTCPeerConnection === "undefined" ||
-    window.__telehealthPeerPatched
-  ) {
-    return;
-  }
-
-  const NativeRTCPeerConnection = window.RTCPeerConnection;
-  const originalAddTrack = NativeRTCPeerConnection.prototype.addTrack;
-
-  NativeRTCPeerConnection.prototype.addTrack = function (
-    track: MediaStreamTrack,
-    ...streams: MediaStream[]
-  ) {
-    window.__telehealthPeerConnection = this;
-    return originalAddTrack.call(this, track, ...streams);
-  };
-
-  const turnUrl = String(import.meta.env.VITE_TURN_URL ?? "").trim();
-  const turnUsername = String(import.meta.env.VITE_TURN_USERNAME ?? "").trim();
-  const turnCredential = String(import.meta.env.VITE_TURN_CREDENTIAL ?? "").trim();
-
-  const PatchedRTCPeerConnection = new Proxy(NativeRTCPeerConnection, {
-    construct(Target, args: [RTCConfiguration?]) {
-      const currentConfig = args[0] ?? {};
-      const existingIceServers = currentConfig.iceServers ?? [];
-      const extraIceServers: RTCIceServer[] = [];
-
-      if (turnUrl) {
-        extraIceServers.push({
-          urls: turnUrl,
-          ...(turnUsername ? { username: turnUsername } : {}),
-          ...(turnCredential ? { credential: turnCredential } : {}),
-        });
-      }
-
-      const pc = Reflect.construct(Target, [
-        {
-          ...currentConfig,
-          iceServers: [...existingIceServers, ...extraIceServers],
-        },
-      ]) as RTCPeerConnection;
-
-      window.__telehealthPeerConnection = pc;
-      return pc;
-    },
-  });
-
-  window.RTCPeerConnection = PatchedRTCPeerConnection as typeof RTCPeerConnection;
-  (globalThis as typeof globalThis & { RTCPeerConnection: typeof RTCPeerConnection }).RTCPeerConnection =
-    PatchedRTCPeerConnection as typeof RTCPeerConnection;
-  window.__telehealthPeerPatched = true;
-}
-
-installPeerConnectionCapture();
 
 interface MedicationReminder {
   id: number;
@@ -142,7 +78,7 @@ export default function BrowserNotificationManager() {
   const displayStreamRef = useRef<MediaStream | null>(null);
 
   const stopScreenShare = async () => {
-    const pc = window.__telehealthPeerConnection;
+    const pc = getActivePeer();
     const originalTrack = originalVideoTrackRef.current;
     const videoSender = pc
       ?.getSenders()
@@ -172,7 +108,7 @@ export default function BrowserNotificationManager() {
       return;
     }
 
-    const pc = window.__telehealthPeerConnection;
+    const pc = getActivePeer();
     if (!pc || pc.connectionState !== "connected") {
       setScreenShareStatus("Hãy kết nối cuộc gọi trước khi chia sẻ màn hình.");
       return;
@@ -279,7 +215,7 @@ export default function BrowserNotificationManager() {
       if (!["PATIENT", "DOCTOR"].includes(authUser.role)) return;
 
       try {
-        const response = await fetch(`${API_URL}/appointments`, {
+        const response = await fetch(`${API_URL}/appointments/reminders`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!response.ok) return;
@@ -343,11 +279,12 @@ export default function BrowserNotificationManager() {
       }
     };
 
+    let running = false;
     const checkAllReminders = async () => {
-      await Promise.all([
-        checkMedicationReminders(),
-        checkAppointmentReminders(),
-      ]);
+      if (running || cancelled) return;
+      running = true;
+      try { await Promise.all([checkMedicationReminders(), checkAppointmentReminders()]); }
+      finally { running = false; }
     };
 
     void checkAllReminders();
@@ -360,7 +297,7 @@ export default function BrowserNotificationManager() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [authUser?.id, authUser?.role, token, permission, location.pathname]);
+  }, [authUser?.id, authUser?.role, token, permission]);
 
   const showNotificationButton = Boolean(authUser && permission === "default");
   const showScreenShareButton = Boolean(

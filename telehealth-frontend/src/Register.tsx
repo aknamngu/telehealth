@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import PrivacyPolicyModal, { POLICY_VERSION } from './PrivacyPolicyModal';
 import { useLanguage } from './i18n';
 
-const API_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
+import { API_URL } from "./config";
 
 export default function Register() {
   const navigate = useNavigate();
