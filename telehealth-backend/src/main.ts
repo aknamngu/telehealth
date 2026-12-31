@@ -13,10 +13,10 @@ async function bootstrap() {
     .filter(Boolean);
 
   const allowedOrigins = new Set([
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-    'http://localhost:4173',
-    'http://127.0.0.1:4173',
+    ...(process.env.NODE_ENV === 'production' ? [] : [
+      'http://localhost:5173', 'http://127.0.0.1:5173',
+      'http://localhost:4173', 'http://127.0.0.1:4173',
+    ]),
     ...configuredOrigins,
   ]);
 
@@ -33,17 +33,18 @@ async function bootstrap() {
         origin,
       );
 
-      if (allowedOrigins.has(origin) || isCloudflareQuickTunnel) {
+      if (allowedOrigins.has(origin) || (process.env.NODE_ENV !== 'production' && isCloudflareQuickTunnel)) {
         callback(null, true);
         return;
       }
 
-      callback(new Error(`CORS blocked origin: ${origin}`), false);
+      callback(null, false);
     },
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
     credentials: true,
   });
 
+  app.enableShutdownHooks();
   await app.listen(port);
   console.log(`🚀 Backend TeleHealth đang chạy mượt mà tại: http://localhost:${port}`);
 }

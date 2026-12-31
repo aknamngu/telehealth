@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { createPrescriptionVerification } from '../src/prescriptions/prescription-verification';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import 'dotenv/config';
+import * as bcrypt from 'bcrypt';
 
 function normalizeDatabaseUrl(databaseUrl: string) {
   if (databaseUrl.includes('allowPublicKeyRetrieval=')) {
@@ -39,12 +40,15 @@ async function resetSeedTables() {
 }
 
 async function main() {
+  if (process.env.NODE_ENV === 'production' || process.env.ALLOW_DEMO_SEED !== 'true') {
+    throw new Error('Demo seed deletes data. Set ALLOW_DEMO_SEED=true only for a disposable local database.');
+  }
   await resetSeedTables();
 
   await prisma.user.create({
     data: {
       email: 'admin@telehealth.vn',
-      password: 'admin123',
+      password: await bcrypt.hash('admin123', 10),
       fullName: 'Quản trị hệ thống',
       role: 'ADMIN',
       preferredLanguage: 'vi',
@@ -89,6 +93,7 @@ async function main() {
       await prisma.user.create({
         data: {
           ...doctorData,
+          password: await bcrypt.hash(doctorData.password, 10),
           preferredLanguage: 'vi',
           consentAcceptedAt: now,
           consentPolicyVersion: '2026-08-11',
@@ -145,6 +150,7 @@ async function main() {
       await prisma.user.create({
         data: {
           ...patientData,
+          password: await bcrypt.hash(patientData.password, 10),
           preferredLanguage: 'vi',
           consentAcceptedAt: now,
           consentPolicyVersion: '2026-08-11',

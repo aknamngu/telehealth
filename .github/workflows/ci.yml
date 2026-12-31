@@ -3,10 +3,10 @@ name: CI
 on:
   push:
     branches:
-      - main
+      - "**"
   pull_request:
     branches:
-      - main
+      - "**"
 
 jobs:
   frontend:
@@ -22,7 +22,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: telehealth-frontend/package-lock.json
 
@@ -33,7 +33,9 @@ jobs:
         run: npm run build
 
   backend:
-    name: Backend build
+    name: Backend build and tests
+    env:
+      DATABASE_URL: mysql://test:test@localhost:3306/test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,12 +47,18 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: telehealth-backend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
+      - name: Generate Prisma Client
+        run: npx prisma generate
       - name: Build
         run: npm run build
+      - name: Unit tests
+        run: npm test -- --runInBand
+      - name: API integration tests (mock database)
+        run: npm run test:e2e -- --runInBand

@@ -116,6 +116,7 @@ export class UsersService {
     const user = await this.prisma.user.update({
       where: { id },
       data: { isActive },
+      select: { id: true, email: true, fullName: true, role: true, isActive: true },
     });
     return {
       message: `Đã ${isActive ? 'mở khóa' : 'khóa'} tài khoản thành công!`,
@@ -139,9 +140,10 @@ export class UsersService {
   async getProfile(id: number) {
     const user = await this.prisma.user.findUnique({
       where: { id },
-      include: {
-        doctorProfile: true,
-        patientProfile: true,
+      select: {
+        id: true, email: true, fullName: true, role: true, isActive: true,
+        createdAt: true, preferredLanguage: true, twoFactorEnabled: true,
+        doctorProfile: true, patientProfile: true,
       },
     });
     return { message: 'Lấy hồ sơ thành công!', data: user };

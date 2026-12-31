@@ -1,242 +1,217 @@
 import {
-  WebSocketGateway,
-  SubscribeMessage,
-  MessageBody,
-  WebSocketServer,
-  ConnectedSocket,
+  WebSocketGateway, SubscribeMessage, MessageBody, WebSocketServer,
+  ConnectedSocket, WsException,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
+import { JwtService } from '@nestjs/jwt';
 import { MessagesService } from './messages.service';
 import { CreateMessageDto } from './dto/create-message.dto';
 import { PrismaService } from '../prisma.service';
+import { AccessToken, isAccessToken } from '../auth/access-token';
+import { CURRENT_POLICY_VERSION } from '../consents/consents.service';
 
 interface ActiveCall {
   doctorId: number;
   appointmentId: string;
-  patientName: string;
-  isEmergency?: boolean;
 }
 
 @WebSocketGateway({
   cors: {
-    origin: '*',
+    origin: (origin, callback) => {
+      const allowed = (process.env.FRONTEND_URL ?? '').split(',').map(value => value.trim());
+      const local = /^http:\/\/(localhost|127\.0\.0\.1):(5173|4173)$/.test(origin ?? '');
+      const tunnel = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(origin ?? '');
+      callback(null, !origin || allowed.includes(origin) || (process.env.NODE_ENV !== 'production' && (local || tunnel)));
+    },
   },
-  maxHttpBufferSize: 1e7, // Cho phép 10MB data (để gửi base64 hình ảnh)
+  maxHttpBufferSize: 1e7,
 })
 export class MessagesGateway {
   @WebSocketServer()
   server!: Server;
 
-  // Quản lý trạng thái các cuộc gọi đang diễn ra để chặn trùng / báo bận
   private activeCalls = new Map<string, ActiveCall>();
-  // Theo dõi socket nào đang ở appointment nào (để cleanup khi disconnect)
   private socketToAppointment = new Map<string, string>();
 
   constructor(
     private readonly messagesService: MessagesService,
     private readonly prisma: PrismaService,
+    private readonly jwt: JwtService,
   ) {}
 
-  handleConnection(client: Socket) {
-    console.log(`🔌 Thiết bị vừa kết nối Socket: ${client.id}`);
+  afterInit(server: Server) {
+    server.use(async (client, next) => {
+      try {
+        const token = client.handshake.auth?.token;
+        if (typeof token !== 'string') return next(new Error('Unauthorized'));
+        const claims: unknown = await this.jwt.verifyAsync(token);
+        if (!isAccessToken(claims)) return next(new Error('Unauthorized'));
+        const user = await this.prisma.user.findUnique({
+          where: { id: claims.sub },
+          select: { id: true, role: true, isActive: true, fullName: true },
+        });
+        if (!user?.isActive || user.role !== claims.role) return next(new Error('Unauthorized'));
+        client.data.claims = claims;
+        client.data.fullName = user.fullName;
+        const expiry = setTimeout(() => client.disconnect(true), Math.min(2_147_483_647, Math.max(0, claims.exp * 1000 - Date.now())));
+        expiry.unref();
+        client.once("disconnect", () => clearTimeout(expiry));
+        next();
+      } catch {
+        next(new Error('Unauthorized'));
+      }
+    });
+  }
+
+  private currentUser(client: Socket): AccessToken {
+    if (!isAccessToken(client.data.claims)) {
+      client.disconnect(true);
+      throw new WsException('Unauthorized');
+    }
+    return client.data.claims;
+  }
+
+  private async authorizeAppointment(client: Socket, rawId: unknown) {
+    const user = this.currentUser(client);
+    if (!/^[1-9]\d*$/.test(String(rawId)) || !Number.isSafeInteger(Number(rawId))) {
+      throw new WsException('Invalid appointment');
+    }
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { id: Number(rawId) },
+      select: { id: true, patientId: true, doctorId: true, status: true },
+    });
+    if (!appointment || !(
+      (user.role === 'PATIENT' && appointment.patientId === user.sub) ||
+      (user.role === 'DOCTOR' && appointment.doctorId === user.sub)
+    )) {
+      throw new WsException('Forbidden');
+    }
+    const consent = await this.prisma.consultationConsent.findUnique({
+      where: { appointmentId_userId: { appointmentId: appointment.id, userId: user.sub } },
+      select: { policyVersion: true },
+    });
+    if (consent?.policyVersion !== CURRENT_POLICY_VERSION) throw new WsException('Consultation consent required');
+    return { user, appointment, room: `room_${appointment.id}`, id: String(appointment.id) };
   }
 
   handleDisconnect(client: Socket) {
-    console.log(`❌ Thiết bị đã ngắt kết nối Socket: ${client.id}`);
-    // Dọn dẹp activeCall nếu socket này đang trong cuộc gọi
-    const appointmentId = this.socketToAppointment.get(client.id);
-    if (appointmentId && this.activeCalls.has(appointmentId)) {
-      console.log(`🧹 Dọn dẹp activeCall cho appointment ${appointmentId} do socket ${client.id} ngắt kết nối`);
-      this.activeCalls.delete(appointmentId);
-      this.socketToAppointment.delete(client.id);
-    }
-  }
-
-  @SubscribeMessage('sendMessage')
-  async handleMessage(
-    @MessageBody() createMessageDto: CreateMessageDto & { senderId: number; senderRole: string },
-    @ConnectedSocket() client: Socket,
-  ) {
-    const mockUserFromToken = {
-      sub: createMessageDto.senderId,
-      role: createMessageDto.senderRole || 'PATIENT',
-    };
-
-    const savedMessage = await this.messagesService.create(createMessageDto, mockUserFromToken);
-    this.server.to(`room_${createMessageDto.appointmentId}`).emit('newMessage', savedMessage.data);
-    return savedMessage;
+    const id = this.socketToAppointment.get(client.id);
+    this.socketToAppointment.delete(client.id);
+    if (id && ![...this.socketToAppointment.values()].includes(id)) this.activeCalls.delete(id);
   }
 
   @SubscribeMessage('joinRoom')
-  handleJoinRoom(
-    @MessageBody() appointmentId: string,
-    @ConnectedSocket() client: Socket
-  ) {
-    const roomName = appointmentId.startsWith('doctor_') ? appointmentId : `room_${appointmentId}`;
-    client.join(roomName);
-    console.log(`📥 Client ${client.id} joined socket room: ${roomName}`);
+  async handleJoinRoom(@MessageBody() rawId: string, @ConnectedSocket() client: Socket) {
+    const user = this.currentUser(client);
+    if (typeof rawId !== 'string') throw new WsException('Invalid room');
+    if (rawId.startsWith('doctor_')) {
+      if (user.role !== 'DOCTOR' || rawId !== `doctor_${user.sub}`) throw new WsException('Forbidden');
+      await client.join(rawId);
+      return;
+    }
+    const { room } = await this.authorizeAppointment(client, rawId);
+    await client.join(room);
+  }
+
+  @SubscribeMessage('leaveRoom')
+  async handleLeaveRoom(@MessageBody() rawId: string, @ConnectedSocket() client: Socket) {
+    if (/^[1-9]\d*$/.test(String(rawId))) await client.leave(`room_${rawId}`);
+  }
+
+  @SubscribeMessage('sendMessage')
+  async handleMessage(@MessageBody() dto: CreateMessageDto, @ConnectedSocket() client: Socket) {
+    const { user, appointment, room } = await this.authorizeAppointment(client, dto?.appointmentId);
+    if (!dto || typeof dto.content !== 'string' || !dto.content.trim() ||
+        dto.content.length > 9_000_000 || !['TEXT', 'IMAGE', 'FILE'].includes(dto.messageType)) {
+      throw new WsException('Invalid message');
+    }
+    const savedMessage = await this.messagesService.create({
+      appointmentId: appointment.id, senderId: user.sub, messageType: dto.messageType, content: dto.content,
+    }, user);
+    this.server.to(room).emit('newMessage', savedMessage.data);
+    return savedMessage;
   }
 
   @SubscribeMessage('offer')
-  handleOffer(@MessageBody() payload: { offer: any; appointmentId: string }, @ConnectedSocket() client: Socket) {
-    client.to(`room_${payload.appointmentId}`).emit('offer', payload.offer);
+  async handleOffer(@MessageBody() payload: { offer: unknown; appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { room } = await this.authorizeAppointment(client, payload?.appointmentId);
+    client.to(room).emit('offer', payload.offer);
   }
 
   @SubscribeMessage('answer')
-  handleAnswer(@MessageBody() payload: { answer: any; appointmentId: string }, @ConnectedSocket() client: Socket) {
-    client.to(`room_${payload.appointmentId}`).emit('answer', payload.answer);
+  async handleAnswer(@MessageBody() payload: { answer: unknown; appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { room } = await this.authorizeAppointment(client, payload?.appointmentId);
+    client.to(room).emit('answer', payload.answer);
   }
 
   @SubscribeMessage('candidate')
-  handleCandidate(@MessageBody() payload: { candidate: any; appointmentId: string }, @ConnectedSocket() client: Socket) {
-    client.to(`room_${payload.appointmentId}`).emit('candidate', payload.candidate);
+  async handleCandidate(@MessageBody() payload: { candidate: unknown; appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { room } = await this.authorizeAppointment(client, payload?.appointmentId);
+    client.to(room).emit('candidate', payload.candidate);
   }
 
   @SubscribeMessage('call:invite')
-  handleCallInvite(
-    @MessageBody() payload: { appointmentId: string; doctorId?: number; fromName: string; fromRole: string },
-    @ConnectedSocket() client: Socket,
-  ) {
-    console.log(`📩 call:invite from ${client.id}`, payload);
-
-    // Kiểm tra BÁC SĨ BẬN: Nếu bác sĩ đang trong cuộc gọi khác (khác appointmentId)
-    if (payload.doctorId) {
-      let isDoctorBusy = false;
-      let busyAppointmentId = '';
-
-      for (const [appId, activeCall] of this.activeCalls.entries()) {
-        if (activeCall.doctorId === payload.doctorId && appId !== payload.appointmentId) {
-          isDoctorBusy = true;
-          busyAppointmentId = appId;
-          break;
-        }
-      }
-
-      if (isDoctorBusy) {
-        console.log(`⚠️ Bác sĩ ${payload.doctorId} đang bận trong ca ${busyAppointmentId}! Báo bận cho client.`);
-        client.emit('call:busy', {
-          doctorId: payload.doctorId,
-          appointmentId: payload.appointmentId,
-          message: 'Bác sĩ hiện đang trong phiên tư vấn trực tiếp với bệnh nhân khác. Vui lòng đặt lịch hoặc chờ bác sĩ hoàn thành!',
-        });
-        return;
-      }
+  async handleCallInvite(@MessageBody() payload: { appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { user, appointment, room, id } = await this.authorizeAppointment(client, payload?.appointmentId);
+    if (['CANCELLED', 'COMPLETED'].includes(appointment.status)) throw new WsException('Appointment closed');
+    const busy = [...this.activeCalls.values()].some(call => call.doctorId === appointment.doctorId && call.appointmentId !== id);
+    if (busy) {
+      client.emit('call:busy', { doctorId: appointment.doctorId, appointmentId: id, message: 'Bác sĩ đang bận. Vui lòng chờ hoặc đặt lịch khác.' });
+      return;
     }
-
-    // Nếu không bận: Broadcast tới room cuộc hẹn và room riêng bác sĩ
-    client.to(`room_${payload.appointmentId}`).emit('call:invite', payload);
-
-    if (payload.doctorId) {
-      const doctorRoom = `doctor_${payload.doctorId}`;
-      console.log(`📨 forwarding invite to ${doctorRoom}`);
-      client.to(doctorRoom).emit('call:invite', payload);
-    }
+    await client.join(room);
+    const invite = { appointmentId: id, doctorId: appointment.doctorId, fromName: client.data.fullName, fromRole: user.role };
+    client.to(room).to(`doctor_${appointment.doctorId}`).emit('call:invite', invite);
   }
 
   @SubscribeMessage('call:accept')
-  handleCallAccept(
-    @MessageBody() payload: { appointmentId: string; doctorId?: number; fromName?: string },
-    @ConnectedSocket() client: Socket,
-  ) {
-    console.log(`✅ call:accept for appointment ${payload.appointmentId}`);
-    
-    // Đánh dấu bác sĩ đang bận cuộc gọi
-    const docId = payload.doctorId ?? 1;
-    this.activeCalls.set(payload.appointmentId, {
-      doctorId: docId,
-      appointmentId: payload.appointmentId,
-      patientName: payload.fromName ?? 'Bệnh nhân',
-    });
-    // Ghi nhận socket này đang trong appointment
-    this.socketToAppointment.set(client.id, payload.appointmentId);
-
-    client.to(`room_${payload.appointmentId}`).emit('call:accept');
+  async handleCallAccept(@MessageBody() payload: { appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { user, appointment, room, id } = await this.authorizeAppointment(client, payload?.appointmentId);
+    if (user.role !== 'DOCTOR' || ['CANCELLED', 'COMPLETED'].includes(appointment.status)) throw new WsException('Forbidden');
+    await client.join(room);
+    this.activeCalls.set(id, { doctorId: appointment.doctorId, appointmentId: id });
+    this.socketToAppointment.set(client.id, id);
+    client.to(room).emit('call:accept');
   }
 
   @SubscribeMessage('call:decline')
-  handleCallDecline(
-    @MessageBody() payload: { appointmentId: string },
-    @ConnectedSocket() client: Socket,
-  ) {
-    client.to(`room_${payload.appointmentId}`).emit('call:decline');
+  async handleCallDecline(@MessageBody() payload: { appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { room } = await this.authorizeAppointment(client, payload?.appointmentId);
+    client.to(room).emit('call:decline');
   }
 
   @SubscribeMessage('call:end')
-  async handleCallEnd(
-    @MessageBody() payload: { appointmentId: string },
-    @ConnectedSocket() client: Socket,
-  ) {
-    console.log(`📴 call:end for appointment ${payload.appointmentId}`);
-    this.activeCalls.delete(payload.appointmentId);
+  async handleCallEnd(@MessageBody() payload: { appointmentId: string }, @ConnectedSocket() client: Socket) {
+    const { room, id } = await this.authorizeAppointment(client, payload?.appointmentId);
+    this.activeCalls.delete(id);
     this.socketToAppointment.delete(client.id);
-    client.to(`room_${payload.appointmentId}`).emit('call:end');
-
-    // Tự động đánh dấu appointment là COMPLETED khi cuộc gọi kết thúc
-    const numericId = parseInt(payload.appointmentId, 10);
-    if (!isNaN(numericId)) {
-      try {
-        await this.prisma.appointment.update({
-          where: { id: numericId },
-          data: { status: 'COMPLETED' },
-        });
-        console.log(`✅ Appointment #${numericId} đã tự động chuyển sang COMPLETED sau cuộc gọi`);
-      } catch (err) {
-        console.error(`⚠️ Không thể auto-complete appointment #${numericId}:`, err);
-      }
-    }
+    client.to(room).emit('call:end');
+    // The authenticated completion endpoint, not a network event, completes the consultation.
   }
 
-  // 🚨 HỆ THỐNG CẤP CỨU KHẨN CẤP SOS (EMERGENCY OVERRIDE)
   @SubscribeMessage('call:emergency')
-  handleCallEmergency(
-    @MessageBody() payload: {
-      appointmentId: string;
-      doctorId?: number;
-      fromName: string;
-      emergencyType: string;
-      details?: string;
-    },
-    @ConnectedSocket() client: Socket,
-  ) {
-    console.log(`🚨 BÁO ĐỘNG SOS KHẨN CẤP:`, payload);
-
-    // Đánh dấu ca cấp cứu
-    this.activeCalls.set(payload.appointmentId, {
-      doctorId: payload.doctorId ?? 1,
-      appointmentId: payload.appointmentId,
-      patientName: payload.fromName,
-      isEmergency: true,
+  async handleCallEmergency(@MessageBody() payload: { appointmentId: string; emergencyType: string; details?: string }, @ConnectedSocket() client: Socket) {
+    const { user, appointment, id } = await this.authorizeAppointment(client, payload?.appointmentId);
+    if (user.role !== 'PATIENT' || ['CANCELLED', 'COMPLETED'].includes(appointment.status)) throw new WsException('Forbidden');
+    this.server.to(`doctor_${appointment.doctorId}`).emit('call:emergency', {
+      appointmentId: id, doctorId: appointment.doctorId, fromName: client.data.fullName,
+      emergencyType: String(payload.emergencyType ?? '').slice(0, 200),
+      details: String(payload.details ?? '').slice(0, 2000),
     });
-
-    // Phát tín hiệu CẤP CỨU NGUY CẤP tới TẤT CẢ socket bác sĩ online
-    this.server.emit('call:emergency', payload);
   }
 
-  // Bác sĩ bấm "Ưu tiên Cấp cứu" để ngắt ca thường và nhận ca khẩn
   @SubscribeMessage('call:emergency:override')
-  handleEmergencyOverride(
-    @MessageBody() payload: {
-      emergencyAppointmentId: string;
-      previousAppointmentId?: string;
-      doctorId: number;
-    },
-    @ConnectedSocket() client: Socket,
-  ) {
-    console.log(`🚨 Bác sĩ ${payload.doctorId} chấp nhận ƯU TIÊN CẤP CỨU ca ${payload.emergencyAppointmentId}`);
-
-    // 1. Nếu bác sĩ đang trong ca thường khác -> Ngắt ca thường và thông báo cho bệnh nhân ca đó
+  async handleEmergencyOverride(@MessageBody() payload: { emergencyAppointmentId: string; previousAppointmentId?: string }, @ConnectedSocket() client: Socket) {
+    const { user, appointment, room, id } = await this.authorizeAppointment(client, payload?.emergencyAppointmentId);
+    if (user.role !== 'DOCTOR') throw new WsException('Forbidden');
     if (payload.previousAppointmentId) {
-      this.activeCalls.delete(payload.previousAppointmentId);
-      this.server.to(`room_${payload.previousAppointmentId}`).emit('call:end', {
-        reason: 'EMERGENCY_OVERRIDE',
-        message: 'Bác sĩ vừa tạm ngắt phiên tư vấn để ứng cứu ca CẤP CỨU KHẨN CẤP. Xin vui lòng chờ ít phút!',
-      });
+      const previous = await this.authorizeAppointment(client, payload.previousAppointmentId);
+      this.activeCalls.delete(previous.id);
+      this.server.to(previous.room).emit('call:end', { reason: 'EMERGENCY_OVERRIDE' });
     }
-
-    // 2. Chấp nhận và vào ca cấp cứu SOS
-    client.to(`room_${payload.emergencyAppointmentId}`).emit('call:accept');
-
-    // 3. Thông báo cho TẤT CẢ các bác sĩ khác để ẩn popup SOS
-    this.server.emit('call:emergency:handled', { appointmentId: payload.emergencyAppointmentId });
+    await client.join(room);
+    this.activeCalls.set(id, { doctorId: appointment.doctorId, appointmentId: id });
+    client.to(room).emit('call:accept');
+    this.server.to(`doctor_${appointment.doctorId}`).emit('call:emergency:handled', { appointmentId: id });
   }
 }

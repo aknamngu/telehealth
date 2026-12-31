@@ -34,9 +34,11 @@ export function getAuthUser() {
 export function setAuthSession(accessToken: string, user: AuthUser) {
   localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
   localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user));
+  window.dispatchEvent(new Event("telehealth-auth-change"));
 }
 
 export function clearAuthSession() {
   localStorage.removeItem(ACCESS_TOKEN_KEY);
   localStorage.removeItem(AUTH_USER_KEY);
+  window.dispatchEvent(new Event("telehealth-auth-change"));
 }

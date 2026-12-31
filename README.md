@@ -55,14 +55,19 @@ docker compose --profile prod up --build
 
 Copy these files before running:
 
-- `telehealth-backend/.env.example` -> `telehealth-backend/.env`
-- `telehealth-frontend/.env.example` -> `telehealth-frontend/.env`
+- Copy root `env.example` to `.env` for Docker Compose.
+- For direct local backend runs, create `telehealth-backend/.env` with a local MySQL `DATABASE_URL`.
+- Node.js 24 is used by CI and Docker. For production configure three independent random secrets (`JWT_SECRET`, `TWO_FACTOR_ENCRYPTION_KEY`, `PRESCRIPTION_SIGNING_KEY`), a strong database password and the matching database URL, SMTP and permitted `FRONTEND_URL`. Keep these values outside Git. Existing demo secrets must not be reused.
+- See [quality review and known limitations](docs/QUALITY_REVIEW.md) before running migrations or deploying.
 
 ## Build checks
 
 ```bash
 cd telehealth-backend
+npx prisma generate
 npm run build
+npm test -- --runInBand
+npm run test:e2e -- --runInBand
 
 cd ../telehealth-frontend
 npm run build

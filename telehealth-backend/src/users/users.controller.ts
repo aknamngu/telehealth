@@ -1,5 +1,7 @@
 import {
   Controller,
+  ForbiddenException,
+  ParseIntPipe,
   Get,
   Post,
   Body,
@@ -55,8 +57,11 @@ export class UsersController {
 
   @UseGuards(JwtAuthGuard)
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.usersService.getProfile(+id);
+  findOne(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: { sub: number; role: string }) {
+    if (user.sub !== id && user.role !== 'ADMIN') {
+      throw new ForbiddenException('Không có quyền xem hồ sơ này.');
+    }
+    return this.usersService.getProfile(id);
   }
 
   @UseGuards(JwtAuthGuard, RolesGuard)

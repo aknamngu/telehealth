@@ -60,6 +60,10 @@ export class AuthService {
       });
     }
 
+    if (!this.isBcryptHash(user.password)) {
+      await this.prisma.user.update({ where: { id: user.id }, data: { password: await bcrypt.hash(password, 10) } });
+    }
+
     if (user.twoFactorEnabled) {
       return {
         message: 'Vui lòng nhập mã từ Google Authenticator.',
@@ -93,7 +97,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
     });
-    if (!user?.twoFactorEnabled || !user.twoFactorSecret) {
+    if (!user?.isActive || !user.twoFactorEnabled || !user.twoFactorSecret) {
       throw new UnauthorizedException('Tài khoản chưa bật xác thực hai lớp.');
     }
     if (
@@ -249,7 +253,7 @@ export class AuthService {
     body: { password?: string; code?: string },
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user?.twoFactorEnabled || !user.twoFactorSecret) {
+    if (!user?.isActive || !user.twoFactorEnabled || !user.twoFactorSecret) {
       throw new BadRequestException('Xác thực hai lớp chưa được bật.');
     }
     if (!(await this.passwordMatches(body.password ?? '', user.password))) {
@@ -319,15 +323,20 @@ export class AuthService {
     };
   }
 
+  private isBcryptHash(value: string) {
+    return /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(value);
+  }
+
   private async passwordMatches(password: string, storedPassword: string) {
-    if (password === storedPassword) return true;
-    return bcrypt.compare(password, storedPassword);
+    if (this.isBcryptHash(storedPassword)) return bcrypt.compare(password, storedPassword);
+    // Migrate legacy demo accounts on successful login; never accept a hash as a password.
+    return password === storedPassword;
   }
 
   private encryptionKey() {
     const source =
-      this.config.get<string>('TWO_FACTOR_ENCRYPTION_KEY') ??
-      this.config.get<string>('JWT_SECRET') ??
+      this.config.get<string>('TWO_FACTOR_ENCRYPTION_KEY') ||
+      this.config.get<string>('JWT_SECRET') ||
       'LocalTeleHealth2FAKey2026';
     return createHash('sha256').update(source).digest();
   }

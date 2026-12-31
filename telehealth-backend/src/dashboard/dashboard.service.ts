@@ -21,44 +21,16 @@ export class DashboardService {
     throw new ForbiddenException('Vai trò hiện tại không được hỗ trợ cho dashboard!');
   }
 
-  private async resolvePatientId(patientId?: number) {
-    if (patientId) {
-      const patient = await this.prisma.user.findUnique({ where: { id: patientId } });
-      if (patient && patient.role === 'PATIENT') {
-        return patient.id;
-      }
-    }
-
-    const fallbackPatient = await this.prisma.user.findFirst({
-      where: { role: 'PATIENT' },
-      orderBy: { id: 'asc' },
-    });
-
-    if (!fallbackPatient) {
-      throw new NotFoundException('Không tìm thấy bệnh nhân phù hợp!');
-    }
-
-    return fallbackPatient.id;
+  private async resolvePatientId(patientId: number) {
+    const patient = await this.prisma.user.findUnique({ where: { id: patientId }, select: { id: true, role: true } });
+    if (!patient || patient.role !== 'PATIENT') throw new NotFoundException('Không tìm thấy bệnh nhân phù hợp!');
+    return patient.id;
   }
 
-  private async resolveDoctorId(doctorId?: number) {
-    if (doctorId) {
-      const doctor = await this.prisma.user.findUnique({ where: { id: doctorId } });
-      if (doctor && doctor.role === 'DOCTOR') {
-        return doctor.id;
-      }
-    }
-
-    const fallbackDoctor = await this.prisma.user.findFirst({
-      where: { role: 'DOCTOR' },
-      orderBy: { id: 'asc' },
-    });
-
-    if (!fallbackDoctor) {
-      throw new NotFoundException('Không tìm thấy bác sĩ phù hợp!');
-    }
-
-    return fallbackDoctor.id;
+  private async resolveDoctorId(doctorId: number) {
+    const doctor = await this.prisma.user.findUnique({ where: { id: doctorId }, select: { id: true, role: true } });
+    if (!doctor || doctor.role !== 'DOCTOR') throw new NotFoundException('Không tìm thấy bác sĩ phù hợp!');
+    return doctor.id;
   }
 
   async getAdminDashboard() {

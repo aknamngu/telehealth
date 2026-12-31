@@ -6,16 +6,16 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import Home from "./Home";
-import Clinic from "./Clinic";
-import Dashboard from "./Dashboard";
-import Login from "./Login";
-import Register from "./Register";
-import VerifyEmail from "./VerifyEmail";
-import SecuritySettings from "./SecuritySettings";
-import PrescriptionVerification from "./PrescriptionVerification";
+const Clinic = lazy(() => import("./Clinic"));
+const Dashboard = lazy(() => import("./Dashboard"));
+const Login = lazy(() => import("./Login"));
+const Register = lazy(() => import("./Register"));
+const VerifyEmail = lazy(() => import("./VerifyEmail"));
+const SecuritySettings = lazy(() => import("./SecuritySettings"));
+const PrescriptionVerification = lazy(() => import("./PrescriptionVerification"));
 import LanguageSwitcher from "./LanguageSwitcher";
 import BrowserNotificationManager, {
   showBrowserNotification,
@@ -286,7 +286,16 @@ function DoctorCallListener() {
 }
 
 function App() {
-  const authUser = getAuthUser() as AuthUser | null;
+  const [authUser, setAuthUser] = useState(getAuthUser);
+  useEffect(() => {
+    const update = () => setAuthUser(getAuthUser());
+    window.addEventListener("telehealth-auth-change", update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener("telehealth-auth-change", update);
+      window.removeEventListener("storage", update);
+    };
+  }, []);
 
   useEffect(() => {
     if (!authUser) return;
@@ -322,6 +331,7 @@ function App() {
         <LanguageSwitcher />
         <BrowserNotificationManager />
         <DoctorCallListener />
+        <Suspense fallback={<div role="status" className="p-8 text-center">Loading…</div>}>
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/login" element={<Login />} />
@@ -356,6 +366,7 @@ function App() {
             }
           />
         </Routes>
+        </Suspense>
       </Router>
     </LanguageProvider>
   );

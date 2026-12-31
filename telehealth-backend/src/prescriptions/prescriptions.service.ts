@@ -24,8 +24,8 @@ export class PrescriptionsService implements OnModuleInit {
 
   private get signingSecret() {
     return (
-      this.config.get<string>('PRESCRIPTION_SIGNING_KEY') ??
-      this.config.get<string>('JWT_SECRET') ??
+      this.config.get<string>('PRESCRIPTION_SIGNING_KEY') ||
+      this.config.get<string>('JWT_SECRET') ||
       'telehealth-local-prescription-key'
     );
   }

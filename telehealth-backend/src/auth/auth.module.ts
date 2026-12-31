@@ -11,10 +11,18 @@ import { ConfigService } from '@nestjs/config';
     JwtModule.registerAsync({
       global: true,
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET') ?? 'SieuBaoMatTeleHealth2026',
-        signOptions: { expiresIn: '1d' },
-      }),
+      useFactory: (config: ConfigService) => {
+        const secret = config.get<string>('JWT_SECRET') || 'SieuBaoMatTeleHealth2026';
+        if (config.get<string>('NODE_ENV') === 'production') {
+          for (const name of ['JWT_SECRET', 'TWO_FACTOR_ENCRYPTION_KEY', 'PRESCRIPTION_SIGNING_KEY']) {
+            const value = config.get<string>(name);
+            if (!value || value.length < 32 || /^replace-with/i.test(value)) {
+              throw new Error(name + ' must be a random secret of at least 32 characters in production');
+            }
+          }
+        }
+        return { secret, signOptions: { expiresIn: '1d' } };
+      },
     }),
   ],
   controllers: [AuthController],

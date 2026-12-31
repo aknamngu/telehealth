@@ -1,4 +1,4 @@
-﻿import {
+import {
   Injectable,
   BadRequestException,
   ForbiddenException,
@@ -24,7 +24,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
   private reminderTimer?: NodeJS.Timeout;
   private reminderJobRunning = false;
 
-  // TiÃªm cÃ¡c dá»‹ch vá»¥ DB, socket, cáº¥u hÃ¬nh vÃ  email.
+  // Tiêm các dịch vụ DB, socket, cấu hình và email.
   constructor(
     private readonly prisma: PrismaService,
     private readonly gateway: MessagesGateway,
@@ -57,59 +57,66 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
   ) {
     const { patientId, doctorId, appointmentDate, startTime, endTime } =
       createAppointmentDto;
-    const symptoms = createAppointmentDto.symptoms?.trim();
+    const symptoms = typeof createAppointmentDto.symptoms === "string" ? createAppointmentDto.symptoms.trim() : "";
     const paymentMethod =
       createAppointmentDto.paymentMethod === 'CASSO' ? 'CASSO' : 'WALLET';
 
     if (!appointmentDate || !startTime || !endTime) {
       throw new BadRequestException(
-        'Vui lÃ²ng chá»n Ä‘áº§y Ä‘á»§ ngÃ y khÃ¡m vÃ  khung giá» cÃ²n trá»‘ng.',
+        'Vui lòng chọn đầy đủ ngày khám và khung giờ còn trống.',
       );
     }
     if (!symptoms) {
       throw new BadRequestException(
-        'Vui lÃ²ng mÃ´ táº£ triá»‡u chá»©ng trÆ°á»›c khi Ä‘áº·t lá»‹ch.',
+        'Vui lòng mô tả triệu chứng trước khi đặt lịch.',
       );
     }
 
+    const validDate = typeof appointmentDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(appointmentDate)
+      && Number.isFinite(Date.parse(appointmentDate)) && new Date(appointmentDate).toISOString().slice(0, 10) === appointmentDate;
+    if (!validDate || symptoms.length > 5000) throw new BadRequestException("Ngày khám hoặc mô tả triệu chứng không hợp lệ.");
     const resolvedPatientId = user.role === 'PATIENT' ? user.sub : patientId;
     const resolvedDoctorId = user.role === 'DOCTOR' ? user.sub : doctorId;
 
-    // 1. Kiá»ƒm tra xem Bá»‡nh nhÃ¢n (Patient) cÃ³ tá»“n táº¡i trong há»‡ thá»‘ng khÃ´ng
+    if (![resolvedPatientId, resolvedDoctorId].every(id => Number.isSafeInteger(id) && id > 0)) {
+      throw new BadRequestException("Mã bệnh nhân hoặc bác sĩ không hợp lệ.");
+    }
+
+    // 1. Kiểm tra xem Bệnh nhân (Patient) có tồn tại trong hệ thống không
     const patient = await this.prisma.user.findUnique({
       where: { id: resolvedPatientId },
     });
     if (!patient || patient.role !== 'PATIENT') {
       throw new BadRequestException(
-        'Bá»‡nh nhÃ¢n khÃ´ng tá»“n táº¡i trÃªn há»‡ thá»‘ng rá»“i báº¡n Æ¡i!',
+        'Bệnh nhân không tồn tại trên hệ thống rồi bạn ơi!',
       );
     }
 
-    // 2. Kiá»ƒm tra xem BÃ¡c sÄ© (Doctor) cÃ³ tá»“n táº¡i vÃ  Ä‘Ãºng role khÃ´ng
+    // 2. Kiểm tra xem Bác sĩ (Doctor) có tồn tại và đúng role không
     const doctor = await this.prisma.user.findUnique({
       where: { id: resolvedDoctorId },
     });
     if (!doctor || doctor.role !== 'DOCTOR') {
-      throw new BadRequestException('BÃ¡c sÄ© khÃ´ng tá»“n táº¡i hoáº·c khÃ´ng há»£p lá»‡!');
+      throw new BadRequestException('Bác sĩ không tồn tại hoặc không hợp lệ!');
     }
 
     if (user.role === 'PATIENT' && user.sub !== resolvedPatientId) {
-      throw new ForbiddenException('Báº¡n chá»‰ cÃ³ thá»ƒ táº¡o lá»‹ch cho chÃ­nh mÃ¬nh!');
+      throw new ForbiddenException('Bạn chỉ có thể tạo lịch cho chính mình!');
     }
 
     if (user.role === 'DOCTOR' && user.sub !== resolvedDoctorId) {
       throw new ForbiddenException(
-        'BÃ¡c sÄ© chá»‰ cÃ³ thá»ƒ táº¡o lá»‹ch cho chÃ­nh mÃ¬nh!',
+        'Bác sĩ chỉ có thể tạo lịch cho chính mình!',
       );
     }
 
     if (!isDefaultAppointmentSlot(startTime, endTime)) {
       throw new BadRequestException(
-        'Khung giá» khÃ´ng thuá»™c lá»‹ch khÃ¡m máº·c Ä‘á»‹nh 09:00â€“18:00.',
+        'Khung giờ không thuộc lịch khám mặc định 09:00–18:00.',
       );
     }
 
-    // 2.5 Kiá»ƒm tra xem BÃ¡c sÄ© Ä‘Ã£ cÃ³ lá»‹ch trÃ¹ng ngÃ y vÃ  khung giá» nÃ y chÆ°a
+    // 2.5 Kiểm tra xem Bác sĩ đã có lịch trùng ngày và khung giờ này chưa
     const targetDate = new Date(appointmentDate);
     const dateStart = new Date(
       targetDate.getFullYear(),
@@ -141,11 +148,11 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
 
     if (existingConflict) {
       throw new BadRequestException(
-        `BÃ¡c sÄ© Ä‘Ã£ cÃ³ lá»‹ch khÃ¡m vÃ o khung giá» ${startTime} - ${endTime} ngÃ y ${targetDate.toLocaleDateString('vi-VN')} rá»“i! Vui lÃ²ng chá»n khung giá» khÃ¡c.`,
+        `Bác sĩ đã có lịch khám vào khung giờ ${startTime} - ${endTime} ngày ${targetDate.toLocaleDateString('vi-VN')} rồi! Vui lòng chọn khung giờ khác.`,
       );
     }
 
-    // 2.6 Kiá»ƒm tra xem Bá»‡nh nhÃ¢n Ä‘Ã£ cÃ³ lá»‹ch trÃ¹ng ngÃ y vÃ  khung giá» nÃ y vá»›i bÃ¡c sÄ© khÃ¡c chÆ°a
+    // 2.6 Kiểm tra xem Bệnh nhân đã có lịch trùng ngày và khung giờ này với bác sĩ khác chưa
     const existingPatientConflict = await this.prisma.appointment.findFirst({
       where: {
         patientId: resolvedPatientId,
@@ -162,11 +169,11 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
 
     if (existingPatientConflict) {
       throw new BadRequestException(
-        `Báº¡n Ä‘Ã£ cÃ³ lá»‹ch háº¹n khÃ¡m vÃ o khung giá» ${startTime} - ${endTime} ngÃ y ${targetDate.toLocaleDateString('vi-VN')} rá»“i! Má»—i khung giá» chá»‰ Ä‘Æ°á»£c Ä‘áº·t 1 bÃ¡c sÄ©.`,
+        `Bạn đã có lịch hẹn khám vào khung giờ ${startTime} - ${endTime} ngày ${targetDate.toLocaleDateString('vi-VN')} rồi! Mỗi khung giờ chỉ được đặt 1 bác sĩ.`,
       );
     }
 
-    // 2.7 Kiá»ƒm tra nguá»“n thanh toÃ¡n tÆ°Æ¡ng á»©ng.
+    // 2.7 Kiểm tra nguồn thanh toán tương ứng.
     const FEE = 100000;
     if (paymentMethod === 'WALLET') {
       const wallet = await this.prisma.wallet.findUnique({
@@ -174,7 +181,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       });
       if (!wallet || wallet.balance < FEE) {
         throw new BadRequestException(
-          'Sá»‘ dÆ° vÃ­ khÃ´ng Ä‘á»§ Ä‘á»ƒ Ä‘áº·t lá»‹ch háº¹n! (100.000 VNÄ)',
+          'Số dư ví không đủ để đặt lịch hẹn! (100.000 VNĐ)',
         );
       }
     } else if (
@@ -182,11 +189,11 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       !this.config.get<string>('PAYMENT_ACCOUNT_NO')?.trim()
     ) {
       throw new BadRequestException(
-        'ChÆ°a cáº¥u hÃ¬nh tÃ i khoáº£n ngÃ¢n hÃ ng Ä‘á»ƒ táº¡o mÃ£ QR thanh toÃ¡n.',
+        'Chưa cấu hình tài khoản ngân hàng để tạo mã QR thanh toán.',
       );
     }
 
-    // 3. LÆ°u lá»‹ch háº¹n vÃ  táº¡o hoÃ¡ Ä‘Æ¡n. Casso giá»¯ PENDING Ä‘áº¿n khi webhook tá»›i.
+    // 3. Lưu lịch hẹn và tạo hoá đơn. Casso giữ PENDING đến khi webhook tới.
     const result = await this.prisma.$transaction(async (prisma) => {
       const selectedSchedule = await prisma.doctorSchedule.upsert({
         where: {
@@ -211,7 +218,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       });
       if (reservedSlot.count !== 1) {
         throw new BadRequestException(
-          'Khung giá» vá»«a Ä‘Æ°á»£c ngÆ°á»i khÃ¡c Ä‘áº·t. Vui lÃ²ng chá»n khung giá» khÃ¡c.',
+          'Khung giờ vừa được người khác đặt. Vui lòng chọn khung giờ khác.',
         );
       }
 
@@ -229,10 +236,11 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       });
 
       if (paymentMethod === 'WALLET') {
-        await prisma.wallet.update({
-          where: { userId: resolvedPatientId },
+        const debit = await prisma.wallet.updateMany({
+          where: { userId: resolvedPatientId, balance: { gte: FEE } },
           data: { balance: { decrement: FEE } },
         });
+        if (debit.count !== 1) throw new BadRequestException("Số dư ví không đủ để đặt lịch hẹn!");
       }
 
       const paymentCode =
@@ -254,18 +262,18 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       return { appointment: appt, invoice };
     });
 
-    // 4. Emit real-time socket notification tá»›i phÃ²ng bÃ¡c sÄ©
+    // 4. Emit real-time socket notification tới phòng bác sĩ
     try {
       this.gateway.server
         .to(`doctor_${resolvedDoctorId}`)
         .emit('appointment:new', {
           appointmentId: result.appointment.id,
-          patientName: result.appointment.patient?.fullName ?? 'Bá»‡nh nhÃ¢n',
+          patientName: result.appointment.patient?.fullName ?? 'Bệnh nhân',
           date: appointmentDate,
           startTime,
         });
     } catch {
-      /* Gateway chÆ°a ready thÃ¬ bá» qua */
+      /* Gateway chưa ready thì bỏ qua */
     }
 
     await this.notifyAppointmentParticipants(
@@ -291,8 +299,8 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     return {
       message:
         paymentMethod === 'CASSO'
-          ? 'ÄÃ£ giá»¯ lá»‹ch. Vui lÃ²ng quÃ©t QR Ä‘á»ƒ hoÃ n táº¥t thanh toÃ¡n.'
-          : 'Äáº·t lá»‹ch háº¹n khÃ¡m bá»‡nh tá»« xa thÃ nh cÃ´ng! Chá» bÃ¡c sÄ© xÃ¡c nháº­n.',
+          ? 'Đã giữ lịch. Vui lòng quét QR để hoàn tất thanh toán.'
+          : 'Đặt lịch hẹn khám bệnh từ xa thành công! Chờ bác sĩ xác nhận.',
       data: {
         appointment: result.appointment,
         invoice: result.invoice,
@@ -311,24 +319,24 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  // Táº¡o nhanh há»“ sÆ¡ cáº¥p cá»©u SOS (Láº¥y BÃ¡c sÄ© Ä‘áº§u tiÃªn lÃ m dummy)
+  // Tạo nhanh hồ sơ cấp cứu SOS (Lấy Bác sĩ đầu tiên làm dummy)
   async createEmergency(
     emergencyType: string,
     user: { sub: number; role: string },
   ) {
     if (user.role !== 'PATIENT') {
       throw new ForbiddenException(
-        'Chá»‰ bá»‡nh nhÃ¢n má»›i Ä‘Æ°á»£c dÃ¹ng tÃ­nh nÄƒng cáº¥p cá»©u!',
+        'Chỉ bệnh nhân mới được dùng tính năng cấp cứu!',
       );
     }
 
-    // TÃ¬m má»™t bÃ¡c sÄ© báº¥t ká»³ (dummy) Ä‘á»ƒ gÃ¡n vÃ o record (vÃ¬ báº£ng yÃªu cáº§u cÃ³ doctorId)
+    // Tìm một bác sĩ bất kỳ (dummy) để gán vào record (vì bảng yêu cầu có doctorId)
     const doctor = await this.prisma.user.findFirst({
       where: { role: 'DOCTOR' },
     });
     if (!doctor) {
       throw new BadRequestException(
-        'Há»‡ thá»‘ng chÆ°a cÃ³ bÃ¡c sÄ© nÃ o, khÃ´ng thá»ƒ táº¡o ca cáº¥p cá»©u!',
+        'Hệ thống chưa có bác sĩ nào, không thể tạo ca cấp cứu!',
       );
     }
 
@@ -346,7 +354,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     });
 
     return {
-      message: 'Táº¡o ca cáº¥p cá»©u thÃ nh cÃ´ng!',
+      message: 'Tạo ca cấp cứu thành công!',
       data: {
         appointmentId: appointment.id,
         doctorId: doctor.id,
@@ -355,7 +363,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async findAll(user: { sub: number; role: string }) {
-    // Bá»‘c toÃ n bá»™ danh sÃ¡ch lá»‹ch háº¹n lÃªn, ná»‘i báº£ng láº¥y kÃ¨m tÃªn bá»‡nh nhÃ¢n vÃ  bÃ¡c sÄ© cho trá»±c quan
+    // Bốc toàn bộ danh sách lịch hẹn lên, nối bảng lấy kèm tên bệnh nhân và bác sĩ cho trực quan
     const where =
       user.role === 'ADMIN'
         ? undefined
@@ -379,18 +387,18 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     });
 
     return {
-      message: 'Láº¥y danh sÃ¡ch toÃ n bá»™ lá»‹ch háº¹n thÃ nh cÃ´ng!',
+      message: 'Lấy danh sách toàn bộ lịch hẹn thành công!',
       data: appointments,
     };
   }
 
-  // Logic cáº­p nháº­t tráº¡ng thÃ¡i lá»‹ch háº¹n (Duyá»‡t/Há»§y lá»‹ch)
+  // Logic cập nhật trạng thái lịch hẹn (Duyệt/Hủy lịch)
   async updateStatus(
     id: number,
     status: string,
     user: { sub: number; role: string },
   ) {
-    // 1. Kiá»ƒm tra xem lá»‹ch háº¹n nÃ y cÃ³ tá»“n táº¡i trong DB khÃ´ng
+    // 1. Kiểm tra xem lịch hẹn này có tồn tại trong DB không
     const appointment = await this.prisma.appointment.findUnique({
       where: { id },
       include: {
@@ -400,10 +408,10 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (!appointment) {
-      throw new NotFoundException('KhÃ´ng tÃ¬m tháº¥y lá»‹ch háº¹n nÃ y báº¡n Æ¡i!');
+      throw new NotFoundException('Không tìm thấy lịch hẹn này bạn ơi!');
     }
 
-    // 2. Kiá»ƒm tra tÃ­nh há»£p lá»‡ cá»§a tráº¡ng thÃ¡i gá»­i lÃªn
+    // 2. Kiểm tra tính hợp lệ của trạng thái gửi lên
     const validStatuses = [
       'PENDING',
       'ACCEPTED',
@@ -412,31 +420,31 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       'COMPLETED',
     ];
     if (!validStatuses.includes(status)) {
-      throw new BadRequestException('Tráº¡ng thÃ¡i cáº­p nháº­t khÃ´ng há»£p lá»‡!');
+      throw new BadRequestException('Trạng thái cập nhật không hợp lệ!');
     }
 
-    // 3. PhÃ¢n quyá»n: Bá»‡nh nhÃ¢n chá»‰ Ä‘Æ°á»£c tá»± há»§y lá»‹ch cá»§a mÃ¬nh (CANCELLED only)
+    // 3. Phân quyền: Bệnh nhân chỉ được tự hủy lịch của mình (CANCELLED only)
     if (user.role === 'PATIENT') {
       if (appointment.patientId !== user.sub) {
-        throw new ForbiddenException('Báº¡n chá»‰ cÃ³ thá»ƒ há»§y lá»‹ch cá»§a chÃ­nh mÃ¬nh!');
+        throw new ForbiddenException('Bạn chỉ có thể hủy lịch của chính mình!');
       }
       if (status !== 'CANCELLED') {
-        throw new ForbiddenException('Bá»‡nh nhÃ¢n chá»‰ Ä‘Æ°á»£c phÃ©p há»§y lá»‹ch háº¹n!');
+        throw new ForbiddenException('Bệnh nhân chỉ được phép hủy lịch hẹn!');
       }
       if (!['PENDING', 'CONFIRMED'].includes(appointment.status)) {
         throw new BadRequestException(
-          'Lá»‹ch háº¹n nÃ y khÃ´ng thá»ƒ há»§y (Ä‘Ã£ hoÃ n thÃ nh hoáº·c Ä‘Ã£ há»§y trÆ°á»›c Ä‘Ã³)!',
+          'Lịch hẹn này không thể hủy (đã hoàn thành hoặc đã hủy trước đó)!',
         );
       }
     }
 
     if (user.role === 'DOCTOR' && appointment.doctorId !== user.sub) {
       throw new ForbiddenException(
-        'BÃ¡c sÄ© chá»‰ cÃ³ thá»ƒ cáº­p nháº­t lá»‹ch cá»§a chÃ­nh mÃ¬nh!',
+        'Bác sĩ chỉ có thể cập nhật lịch của chính mình!',
       );
     }
 
-    // 4. Tiáº¿n hÃ nh cáº­p nháº­t xuá»‘ng MySQL Docker
+    // 4. Tiến hành cập nhật xuống MySQL Docker
     let updatedAppointment;
 
     if (status === 'CANCELLED') {
@@ -473,12 +481,12 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     );
 
     return {
-      message: `Cáº­p nháº­t tráº¡ng thÃ¡i lá»‹ch háº¹n sang [${status}] thÃ nh cÃ´ng!`,
+      message: `Cập nhật trạng thái lịch hẹn sang [${status}] thành công!`,
       data: updatedAppointment,
     };
   }
 
-  // HoÃ n táº¥t ca khÃ¡m: Ghi cháº©n Ä‘oÃ¡n, kÃª Ä‘Æ¡n thuá»‘c vÃ  Ä‘á»•i tráº¡ng thÃ¡i thÃ nh COMPLETED
+  // Hoàn tất ca khám: Ghi chẩn đoán, kê đơn thuốc và đổi trạng thái thành COMPLETED
   async completeConsultation(
     id: number,
     diagnosis: string,
@@ -487,7 +495,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
   ) {
     if (user.role !== 'DOCTOR') {
       throw new ForbiddenException(
-        'Chá»‰ bÃ¡c sÄ© má»›i cÃ³ quyá»n kÃª Ä‘Æ¡n vÃ  hoÃ n táº¥t ca khÃ¡m!',
+        'Chỉ bác sĩ mới có quyền kê đơn và hoàn tất ca khám!',
       );
     }
 
@@ -495,12 +503,12 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       where: { id },
     });
     if (!appointment) {
-      throw new NotFoundException('KhÃ´ng tÃ¬m tháº¥y lá»‹ch háº¹n nÃ y!');
+      throw new NotFoundException('Không tìm thấy lịch hẹn này!');
     }
 
     if (appointment.doctorId !== user.sub) {
       throw new ForbiddenException(
-        'Báº¡n chá»‰ cÃ³ thá»ƒ kÃª Ä‘Æ¡n cho bá»‡nh nhÃ¢n cá»§a mÃ¬nh!',
+        'Bạn chỉ có thể kê đơn cho bệnh nhân của mình!',
       );
     }
 
@@ -510,11 +518,11 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
 
     if (existingPrescription) {
       throw new BadRequestException(
-        'Cuá»™c háº¹n nÃ y Ä‘Ã£ Ä‘Æ°á»£c hoÃ n táº¥t vÃ  kÃª Ä‘Æ¡n rá»“i!',
+        'Cuộc hẹn này đã được hoàn tất và kê đơn rồi!',
       );
     }
 
-    // DÃ¹ng transaction Ä‘á»ƒ Ä‘áº£m báº£o lÆ°u Ä‘Æ¡n thuá»‘c vÃ  Ä‘á»•i status cÃ¹ng lÃºc
+    // Dùng transaction để đảm bảo lưu đơn thuốc và đổi status cùng lúc
     const result = await this.prisma.$transaction(async (prisma) => {
       const verification = createPrescriptionVerification(
         {
@@ -524,12 +532,12 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
           diagnosis,
           medicines,
         },
-        this.config.get<string>('PRESCRIPTION_SIGNING_KEY') ??
-          this.config.get<string>('JWT_SECRET') ??
+        this.config.get<string>('PRESCRIPTION_SIGNING_KEY') ||
+          this.config.get<string>('JWT_SECRET') ||
           'telehealth-local-prescription-key',
       );
 
-      // 1. Táº¡o Ä‘Æ¡n thuá»‘c
+      // 1. Tạo đơn thuốc
       const prescription = await prisma.prescription.create({
         data: {
           appointmentId: id,
@@ -539,7 +547,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      // 2. Cáº­p nháº­t tráº¡ng thÃ¡i cuá»™c háº¹n
+      // 2. Cập nhật trạng thái cuộc hẹn
       const updatedAppt = await prisma.appointment.update({
         where: { id },
         data: { status: 'COMPLETED' },
@@ -549,12 +557,12 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     });
 
     return {
-      message: 'LÆ°u cháº©n Ä‘oÃ¡n, Ä‘Æ¡n thuá»‘c vÃ  hoÃ n táº¥t ca khÃ¡m thÃ nh cÃ´ng!',
+      message: 'Lưu chẩn đoán, đơn thuốc và hoàn tất ca khám thành công!',
       data: result,
     };
   }
 
-  // Cá»•ng Ä‘Ã¡nh giÃ¡ bÃ¡c sÄ©
+  // Cổng đánh giá bác sĩ
   async submitReview(
     id: number,
     rating: number,
@@ -562,25 +570,25 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     user: { sub: number; role: string },
   ) {
     if (user.role !== 'PATIENT') {
-      throw new ForbiddenException('Chá»‰ bá»‡nh nhÃ¢n má»›i cÃ³ quyá»n Ä‘Ã¡nh giÃ¡!');
+      throw new ForbiddenException('Chỉ bệnh nhân mới có quyền đánh giá!');
     }
 
     const appointment = await this.prisma.appointment.findUnique({
       where: { id },
     });
     if (!appointment) {
-      throw new NotFoundException('KhÃ´ng tÃ¬m tháº¥y lá»‹ch háº¹n nÃ y!');
+      throw new NotFoundException('Không tìm thấy lịch hẹn này!');
     }
 
     if (appointment.patientId !== user.sub) {
       throw new ForbiddenException(
-        'Báº¡n chá»‰ cÃ³ thá»ƒ Ä‘Ã¡nh giÃ¡ ca khÃ¡m cá»§a chÃ­nh mÃ¬nh!',
+        'Bạn chỉ có thể đánh giá ca khám của chính mình!',
       );
     }
 
     if (appointment.status !== 'COMPLETED') {
       throw new BadRequestException(
-        'Chá»‰ cÃ³ thá»ƒ Ä‘Ã¡nh giÃ¡ sau khi ca khÃ¡m Ä‘Ã£ hoÃ n táº¥t!',
+        'Chỉ có thể đánh giá sau khi ca khám đã hoàn tất!',
       );
     }
 
@@ -589,11 +597,11 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     });
 
     if (existingReview) {
-      throw new BadRequestException('Báº¡n Ä‘Ã£ Ä‘Ã¡nh giÃ¡ ca khÃ¡m nÃ y rá»“i!');
+      throw new BadRequestException('Bạn đã đánh giá ca khám này rồi!');
     }
 
     if (rating < 1 || rating > 5) {
-      throw new BadRequestException('Sá»‘ sao Ä‘Ã¡nh giÃ¡ pháº£i tá»« 1 Ä‘áº¿n 5!');
+      throw new BadRequestException('Số sao đánh giá phải từ 1 đến 5!');
     }
 
     const review = await this.prisma.review.create({
@@ -607,45 +615,45 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
     });
 
     return {
-      message: 'ÄÃ¡nh giÃ¡ thÃ nh cÃ´ng!',
+      message: 'Đánh giá thành công!',
       data: review,
     };
   }
 
-  // HÃ€M Má»šI TÃCH Há»¢P Tá»”NG Há»¢P Bá»†NH ÃN AI: Bá»‘c toÃ n bá»™ lá»‹ch sá»­ y táº¿ cá»§a má»™t Bá»‡nh nhÃ¢n
+  // HÀM MỚI TÍCH HỢP TỔNG HỢP BỆNH ÁN AI: Bốc toàn bộ lịch sử y tế của một Bệnh nhân
   async getPatientMedicalHistory(
     patientId: number,
     user: { sub: number; role: string },
   ) {
     if (user.role === 'PATIENT' && user.sub !== patientId) {
       throw new ForbiddenException(
-        'Báº¡n chá»‰ cÃ³ thá»ƒ xem lá»‹ch sá»­ cá»§a chÃ­nh mÃ¬nh!',
+        'Bạn chỉ có thể xem lịch sử của chính mình!',
       );
     }
 
-    // TÃ¬m táº¥t cáº£ cÃ¡c cuá»™c háº¹n cá»§a bá»‡nh nhÃ¢n nÃ y vÃ  gom toÃ n bá»™ dá»¯ liá»‡u vá»‡ tinh liÃªn quan
+    // Tìm tất cả các cuộc hẹn của bệnh nhân này và gom toàn bộ dữ liệu vệ tinh liên quan
     const medicalHistory = await this.prisma.appointment.findMany({
       where: {
         patientId: patientId,
-        status: 'COMPLETED', // Chá»‰ lÃ´i nhá»¯ng ca khÃ¡m Ä‘Ã£ hoÃ n thÃ nh xong xuÃ´i
+        status: 'COMPLETED', // Chỉ lôi những ca khám đã hoàn thành xong xuôi
       },
       include: {
         doctor: {
           select: { fullName: true, email: true },
         },
-        prescriptions: true, // ÄÆ¡n thuá»‘c Ä‘iá»‡n tá»­ bÃ¡c sÄ© kÃª
-        vitalSigns: true, // Chá»‰ sá»‘ kÃ¨m nguá»“n: nháº­p tay, Bluetooth hoáº·c mÃ´ phá»ng
-        aiSummaries: true, // TÃ³m táº¯t cuá»™c thoáº¡i tá»± Ä‘á»™ng cá»§a Trá»£ lÃ½ AI
-        callLogs: true, // Nháº­t kÃ½ cuá»™c gá»i
+        prescriptions: true, // Đơn thuốc điện tử bác sĩ kê
+        vitalSigns: true, // Chỉ số kèm nguồn: nhập tay, Bluetooth hoặc mô phỏng
+        aiSummaries: true, // Tóm tắt cuộc thoại tự động của Trợ lý AI
+        callLogs: true, // Nhật ký cuộc gọi
       },
       orderBy: {
-        appointmentDate: 'desc', // Ca khÃ¡m gáº§n Ä‘Ã¢y nháº¥t Ä‘áº©y lÃªn Ä‘áº§u
+        appointmentDate: 'desc', // Ca khám gần đây nhất đẩy lên đầu
       },
     });
 
     return {
       message:
-        'Táº£i thÃ nh cÃ´ng lá»‹ch sá»­ há»“ sÆ¡ bá»‡nh Ã¡n Ä‘iá»‡n tá»­ tÃ­ch há»£p AI cá»§a bá»‡nh nhÃ¢n!',
+        'Tải thành công lịch sử hồ sơ bệnh án điện tử tích hợp AI của bệnh nhân!',
       data: medicalHistory,
     };
   }
@@ -721,7 +729,7 @@ export class AppointmentsService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (error) {
       console.warn(
-        'Job nháº¯c lá»‹ch email gáº·p lá»—i:',
+        'Job nhắc lịch email gặp lỗi:',
         error instanceof Error ? error.message : 'Unknown error',
       );
     } finally {

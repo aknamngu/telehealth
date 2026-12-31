@@ -7,20 +7,20 @@ services:
       - dev
       - prod
     environment:
-      MYSQL_ROOT_PASSWORD: rootpassword
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
       MYSQL_DATABASE: telehealth_db
       MYSQL_USER: telehealth
-      MYSQL_PASSWORD: telehealth123
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-telehealth123}
     command:
       - --mysql-native-password=ON
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-prootpassword"]
+      test: ["CMD-SHELL", 'mysqladmin ping -h localhost -p"$$MYSQL_ROOT_PASSWORD"']
       interval: 10s
       timeout: 5s
       retries: 10
@@ -39,10 +39,12 @@ services:
     environment:
       PORT: 3000
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
-      DATABASE_URL: mysql://telehealth:telehealth123@db:3306/telehealth_db
+      DATABASE_URL: ${DATABASE_URL:-mysql://telehealth:telehealth123@db:3306/telehealth_db}
       NODE_ENV: ${NODE_ENV:-development}
       JWT_SECRET: ${JWT_SECRET:-SieuBaoMatTeleHealth2026}
       TWO_FACTOR_ENCRYPTION_KEY: ${TWO_FACTOR_ENCRYPTION_KEY:-LocalTeleHealth2FAKey2026}
+      PRESCRIPTION_SIGNING_KEY: ${PRESCRIPTION_SIGNING_KEY:-}
+      ALLOW_DEMO_SEED: ${ALLOW_DEMO_SEED:-false}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}
@@ -97,10 +99,12 @@ services:
     environment:
       PORT: 3000
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:4173}
-      DATABASE_URL: mysql://telehealth:telehealth123@db:3306/telehealth_db
+      DATABASE_URL: ${DATABASE_URL:-mysql://telehealth:telehealth123@db:3306/telehealth_db}
       NODE_ENV: production
       JWT_SECRET: ${JWT_SECRET:-SieuBaoMatTeleHealth2026}
       TWO_FACTOR_ENCRYPTION_KEY: ${TWO_FACTOR_ENCRYPTION_KEY:-LocalTeleHealth2FAKey2026}
+      PRESCRIPTION_SIGNING_KEY: ${PRESCRIPTION_SIGNING_KEY:-}
+      ALLOW_DEMO_SEED: ${ALLOW_DEMO_SEED:-false}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_SECURE: ${SMTP_SECURE:-false}

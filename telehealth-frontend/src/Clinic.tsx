@@ -304,7 +304,9 @@ function Clinic() {
   useEffect(() => {
     if (!cameraReady || !appointmentId) return;
 
-    socket.emit('joinRoom', appointmentId);
+    const join = () => socket.emit('joinRoom', appointmentId);
+    socket.on('connect', join);
+    if (socket.connected) join();
     console.log(`🚪 Joined room: room_${appointmentId}`);
 
     if (authUser?.role === 'DOCTOR') {
@@ -441,6 +443,8 @@ function Clinic() {
     }
 
     return () => {
+      socket.off('connect', join);
+      if (socket.connected) socket.emit('leaveRoom', appointmentId);
       socket.off('call:accept', handleCallAccept);
       socket.off('offer', handleOffer);
       socket.off('answer', handleAnswer);
