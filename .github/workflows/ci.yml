@@ -11,7 +11,7 @@ on:
 jobs:
   frontend:
     name: Frontend build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: telehealth-frontend
@@ -36,7 +36,7 @@ jobs:
     name: Backend build and tests
     env:
       DATABASE_URL: mysql://test:test@localhost:3306/test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: telehealth-backend
@@ -65,7 +65,7 @@ jobs:
 
   real-mysql:
     name: Fresh MySQL migration and end-to-end transport
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       mysql:
         image: mysql:8.4
@@ -121,7 +121,7 @@ jobs:
 
   compose:
     name: Docker Compose boot and migration smoke test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       COMPOSE_PROJECT_NAME: telehealth_ci_compose
@@ -149,7 +149,7 @@ jobs:
 
   migration-upgrade:
     name: Upgrade historical schema without losing fixture records
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       mysql:
         image: mysql:8.4
