@@ -118,3 +118,77 @@ jobs:
           node --test scripts/webrtc.test.mjs
           node scripts/smoke-proxy.mjs
           node scripts/smoke-real-db.mjs
+
+  compose:
+    name: Docker Compose boot and migration smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: telehealth_ci_compose
+      JWT_SECRET: synthetic-compose-ci-secret-only-123456789
+      TWO_FACTOR_ENCRYPTION_KEY: synthetic-compose-2fa-only-123456789
+      PRESCRIPTION_SIGNING_KEY: synthetic-compose-prescription-only-123456789
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose and start isolated dev stack
+        run: |
+          docker compose --profile dev config --quiet
+          docker compose --profile dev up -d --build --wait --wait-timeout 240
+      - name: Verify frontend, backend proxy and migration status
+        run: |
+          curl --fail --retry 20 --retry-delay 2 --retry-connrefused http://127.0.0.1:5173/
+          curl --fail http://127.0.0.1:5173/api/
+          curl --fail http://127.0.0.1:5173/api/doctors
+          docker compose --profile dev exec -T backend-dev npx prisma migrate status
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose --profile dev logs --tail 150
+      - name: Remove disposable CI containers only
+        if: always()
+        run: docker compose --profile dev down --volumes
+
+  migration-upgrade:
+    name: Upgrade historical schema without losing fixture records
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci_only_password
+          MYSQL_DATABASE: telehealth_ci
+          MYSQL_USER: telehealth_ci
+          MYSQL_PASSWORD: ci_only_user_password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    env:
+      DATABASE_URL: mysql://telehealth_ci:ci_only_user_password@127.0.0.1:3306/telehealth_ci
+    defaults:
+      run:
+        working-directory: telehealth-backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: telehealth-backend/package-lock.json
+      - run: npm ci
+      - name: Apply historical migrations and create legacy fixture
+        run: |
+          mv prisma/migrations/20270101000000_reconcile_missing_features "$RUNNER_TEMP/"
+          npx prisma migrate deploy
+          printf '%s\n' "INSERT INTO User (email,password,fullName,role) VALUES ('legacy-ci@example.test','synthetic-only','Legacy CI fixture','PATIENT');" | npx prisma db execute --stdin
+      - name: Upgrade to repaired schema and verify existing data
+        run: |
+          mv "$RUNNER_TEMP/20270101000000_reconcile_missing_features" prisma/migrations/
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+          npx prisma generate
+          node --input-type=module -e "import assert from 'node:assert/strict'; import {PrismaClient} from '@prisma/client'; import {PrismaMariaDb} from '@prisma/adapter-mariadb'; const db=new PrismaClient({adapter:new PrismaMariaDb(process.env.DATABASE_URL+'?allowPublicKeyRetrieval=true&useSSL=false')}); try{ const u=await db.user.findUnique({where:{email:'legacy-ci@example.test'}}); assert.equal(u.fullName,'Legacy CI fixture'); assert.equal(u.isActive,true); console.log('Legacy record preserved'); }finally{await db.\$disconnect();}"
+          npx prisma migrate deploy
+          npx prisma migrate status
